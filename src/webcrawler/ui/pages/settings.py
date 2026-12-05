@@ -173,9 +173,12 @@ class SettingsPage(ScrollPage):
         self.chk_perceptual.setChecked(bool(self.config.get("perceptual_dedupe")))
         self.chk_ads = QCheckBox("过滤广告 / 横幅 / 极小装饰图")
         self.chk_ads.setChecked(bool(self.config.get("exclude_ads", True)))
+        self.chk_hd = QCheckBox("仅下载高清图片（原图 ≥1920×1080）")
+        self.chk_hd.setChecked(bool(self.config.get("hd_only")))
         pgrid.addWidget(self.chk_integrity, 2, 1, 1, 3)
         pgrid.addWidget(self.chk_perceptual, 3, 1, 1, 3)
         pgrid.addWidget(self.chk_ads, 4, 1, 1, 3)
+        pgrid.addWidget(self.chk_hd, 5, 1, 1, 3)
         perf.body.addLayout(pgrid)
         self.add(perf)
 
@@ -347,7 +350,13 @@ class SettingsPage(ScrollPage):
             return
         try:
             db.backup_to(Path(path))
-            toast(self, f"数据库已备份到 {path}", "success")
+            try:
+                import shutil
+
+                shutil.copy2(self.config.path, Path(path).with_name(Path(path).stem + "_config.json"))
+            except Exception:
+                pass
+            toast(self, f"数据库与配置已备份到 {Path(path).parent}", "success")
         except Exception as exc:
             toast(self, f"备份失败：{exc}", "error")
 
@@ -408,6 +417,7 @@ class SettingsPage(ScrollPage):
             "verify_integrity": self.chk_integrity.isChecked(),
             "perceptual_dedupe": self.chk_perceptual.isChecked(),
             "exclude_ads": self.chk_ads.isChecked(),
+            "hd_only": self.chk_hd.isChecked(),
             "ai_enabled": self.chk_ai.isChecked(),
             "ai_api_base": self.ai_base.text().strip(),
             "ai_api_key": self.ai_key.text().strip(),
@@ -457,6 +467,7 @@ class SettingsPage(ScrollPage):
         self.chk_integrity.setChecked(True)
         self.chk_perceptual.setChecked(False)
         self.chk_ads.setChecked(True)
+        self.chk_hd.setChecked(False)
         self.chk_ai.setChecked(False)
         self.chk_ai_auto.setChecked(False)
         self.ai_base.clear()

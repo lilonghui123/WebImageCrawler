@@ -67,8 +67,8 @@ def main() -> int:
     win.show()
     app.processEvents()
 
-    check("导航 10 项", len(NAV_ITEMS) == 10)
-    check("页面 14 个", len(win.pages) == 14, str(len(win.pages)))
+    check("导航 12 项", len(NAV_ITEMS) == 12)
+    check("页面 17 个", len(win.pages) == 17, str(len(win.pages)))
     win.automation.stop()  # 测试中手动触发，避免定时干扰
 
     # ---------- 1. 批量下载 ----------

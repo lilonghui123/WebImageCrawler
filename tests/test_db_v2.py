@@ -64,7 +64,7 @@ def main() -> None:
     check("images 新列补齐", {"phash", "ai_category", "favorite", "tags", "finished_at"} <= cols)
     tcols = {r[1] for r in db._conn.execute("PRAGMA table_info(tasks)")}
     check("tasks 新列补齐", {"kind", "rule_id", "workflow_id"} <= tcols)
-    check("user_version=2", db._conn.execute("PRAGMA user_version").fetchone()[0] == 2)
+    check("user_version=3", db._conn.execute("PRAGMA user_version").fetchone()[0] == 3)
     check("V1 图片未丢", len(db.list_images()) == 2)
 
     daily = {r["day"]: r for r in db.daily_stats(30)}

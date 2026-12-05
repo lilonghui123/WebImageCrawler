@@ -13,7 +13,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from .config import DB_PATH
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -137,6 +137,17 @@ MIGRATION_COLUMNS = {
         "tags": "TEXT DEFAULT ''",
         "quality": "TEXT DEFAULT ''",
         "finished_at": "TEXT DEFAULT ''",
+        # V3：原图关联、高清、质量评分与语义向量
+        "original_url": "TEXT DEFAULT ''",
+        "thumb_url": "TEXT DEFAULT ''",
+        "domain": "TEXT DEFAULT ''",
+        "quality_score": "REAL DEFAULT 0",
+        "blur_score": "REAL DEFAULT 0",
+        "is_hd": "INTEGER DEFAULT 0",
+        "embedding": "BLOB",
+        "collected_at": "TEXT DEFAULT ''",
+        "content_type": "TEXT DEFAULT ''",
+        "meta": "TEXT DEFAULT '{}'",
     },
 }
 
@@ -183,6 +194,33 @@ class Database:
             self._backfill_daily()
             self._conn.execute(
                 "INSERT OR REPLACE INTO app_meta(key,value) VALUES('stats_backfill_v2','1')"
+            )
+        # V3：补齐来源域名、采集时间与高清标记（不重复执行）
+        row = self._conn.execute(
+            "SELECT value FROM app_meta WHERE key='backfill_v3'"
+        ).fetchone()
+        if row is None:
+            try:
+                self._conn.execute(
+                    "UPDATE images SET collected_at=created_at WHERE collected_at='' AND created_at<>''"
+                )
+                self._conn.execute(
+                    "UPDATE images SET is_hd=1 WHERE is_hd=0 AND (width>=1920 OR height>=1080)"
+                )
+                rows = self._conn.execute(
+                    "SELECT id,url,page_url FROM images WHERE domain=''"
+                ).fetchall()
+                for r in rows:
+                    source = r["page_url"] or r["url"] or ""
+                    try:
+                        host = source.split("//", 1)[-1].split("/", 1)[0].lower()
+                    except Exception:
+                        host = ""
+                    self._conn.execute("UPDATE images SET domain=? WHERE id=?", (host, r["id"]))
+            except sqlite3.Error:
+                pass
+            self._conn.execute(
+                "INSERT OR REPLACE INTO app_meta(key,value) VALUES('backfill_v3','1')"
             )
 
     def _backfill_daily(self) -> None:
@@ -309,12 +347,20 @@ class Database:
         return {"total": total, "done": done, "failed": failed, "skipped": skipped}
 
     # ---------------- 图片 ----------------
+    @staticmethod
+    def domain_of(url: str) -> str:
+        try:
+            return url.split("//", 1)[-1].split("/", 1)[0].lower().lstrip("www.")
+        except Exception:
+            return ""
+
     def add_images(self, task_id: int, items: List[Dict[str, Any]]) -> int:
         if not items:
             return 0
         ts = now_str()
         payload = []
         for it in items:
+            page_url = it.get("page_url", "")
             payload.append(
                 (
                     task_id,
@@ -324,16 +370,21 @@ class Database:
                     int(it.get("width") or 0),
                     int(it.get("height") or 0),
                     it.get("fmt", ""),
-                    it.get("page_url", ""),
+                    page_url,
                     it.get("referer", ""),
                     ts,
+                    it.get("original_url", ""),
+                    it.get("thumb_url", ""),
+                    it.get("domain") or self.domain_of(page_url or it.get("url", "")),
+                    it.get("collected_at") or ts,
                 )
             )
         with self._lock:
             before = self._conn.total_changes
             self._conn.executemany(
-                "INSERT OR IGNORE INTO images(task_id,url,filename,status,width,height,fmt,page_url,referer,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO images(task_id,url,filename,status,width,height,fmt,page_url,referer,created_at,"
+                "original_url,thumb_url,domain,collected_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 payload,
             )
             self._conn.commit()
@@ -729,6 +780,186 @@ class Database:
             if wf["id"] == wf_id:
                 return wf
         return None
+
+    # ---------------- V3 搜索与高清统计 ----------------
+    def v3_totals(self) -> Dict[str, int]:
+        row = self._query(
+            "SELECT"
+            " (SELECT COUNT(DISTINCT domain) FROM images WHERE domain<>'') sites,"
+            " (SELECT COALESCE(SUM(pages),0) FROM tasks) pages,"
+            " (SELECT COUNT(*) FROM images) found,"
+            " (SELECT COUNT(*) FROM images WHERE status='done') downloaded,"
+            " (SELECT COUNT(*) FROM images WHERE is_hd=1 AND status='done') hd,"
+            " (SELECT COALESCE(SUM(CASE WHEN c>1 THEN c-1 ELSE 0 END),0) FROM"
+            "   (SELECT COUNT(*) c FROM images WHERE sha1<>'' GROUP BY sha1)) duplicates,"
+            " (SELECT COALESCE(SUM(size),0) FROM images WHERE status='done') bytes,"
+            " (SELECT COUNT(*) FROM tasks) tasks"
+        )
+        d = dict(row[0]) if row else {}
+        today = self.today()
+        return {
+            "sites": int(d.get("sites") or 0),
+            "pages": int(d.get("pages") or 0),
+            "found": int(d.get("found") or 0),
+            "downloaded": int(d.get("downloaded") or 0),
+            "hd": int(d.get("hd") or 0),
+            "duplicates": int(d.get("duplicates") or 0),
+            "bytes": int(d.get("bytes") or 0),
+            "tasks": int(d.get("tasks") or 0),
+            "today_found": int(today.get("found") or 0),
+            "today_downloaded": int(today.get("downloaded") or 0),
+        }
+
+    def _search_where(
+        self,
+        keyword: str = "",
+        category: str = "",
+        fmt: str = "",
+        domain: str = "",
+        tag: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        min_width: int = 0,
+        min_height: int = 0,
+        min_size: int = 0,
+        favorite: Optional[bool] = None,
+        hd_only: bool = False,
+        min_quality: float = 0.0,
+        status: str = "done",
+    ) -> tuple[str, List[Any]]:
+        sql = " FROM images WHERE 1=1"
+        params: List[Any] = []
+        if status:
+            sql += " AND status=?"
+            params.append(status)
+        if keyword:
+            sql += " AND (filename LIKE ? OR url LIKE ? OR ai_keywords LIKE ? OR ai_desc LIKE ? OR ai_category LIKE ?)"
+            params += [f"%{keyword}%"] * 5
+        if category:
+            sql += " AND ai_category=?"
+            params.append(category)
+        if fmt:
+            sql += " AND lower(fmt)=?"
+            params.append(fmt.lower())
+        if domain:
+            sql += " AND (domain LIKE ? OR page_url LIKE ?)"
+            params += [f"%{domain}%", f"%{domain}%"]
+        if tag:
+            sql += " AND (','||tags||',') LIKE ?"
+            params.append(f"%,{tag},%")
+        if date_from:
+            sql += " AND substr(COALESCE(NULLIF(collected_at,''),created_at),1,10)>=?"
+            params.append(date_from)
+        if date_to:
+            sql += " AND substr(COALESCE(NULLIF(collected_at,''),created_at),1,10)<=?"
+            params.append(date_to)
+        if min_width:
+            sql += " AND width>=?"
+            params.append(min_width)
+        if min_height:
+            sql += " AND height>=?"
+            params.append(min_height)
+        if min_size:
+            sql += " AND size>=?"
+            params.append(min_size)
+        if favorite is not None:
+            sql += " AND favorite=?"
+            params.append(1 if favorite else 0)
+        if hd_only:
+            sql += " AND is_hd=1"
+        if min_quality:
+            sql += " AND quality_score>=?"
+            params.append(float(min_quality))
+        return sql, params
+
+    def search_images(
+        self,
+        keyword: str = "",
+        category: str = "",
+        fmt: str = "",
+        domain: str = "",
+        tag: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        min_width: int = 0,
+        min_height: int = 0,
+        min_size: int = 0,
+        favorite: Optional[bool] = None,
+        hd_only: bool = False,
+        min_quality: float = 0.0,
+        status: str = "done",
+        order: str = "id DESC",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        where, params = self._search_where(
+            keyword, category, fmt, domain, tag, date_from, date_to,
+            min_width, min_height, min_size, favorite, hd_only, min_quality, status,
+        )
+        sql = "SELECT *" + where + f" ORDER BY {order} LIMIT ? OFFSET ?"
+        params += [limit, offset]
+        return [dict(r) for r in self._query(sql, params)]
+
+    def count_images(self, **kwargs: Any) -> int:
+        where, params = self._search_where(**kwargs)
+        rows = self._query("SELECT COUNT(*) c" + where, params)
+        return int(rows[0]["c"]) if rows else 0
+
+    def site_counts(self, limit: int = 12) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT domain, COUNT(*) c, SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) done"
+            " FROM images WHERE domain<>'' GROUP BY domain ORDER BY c DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(r) for r in rows]
+
+    def duplicate_groups(self, limit: int = 200) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT sha1, COUNT(*) c, SUM(size) bytes FROM images"
+            " WHERE sha1<>'' AND status='done' GROUP BY sha1 HAVING c>1 ORDER BY c DESC LIMIT ?",
+            (limit,),
+        )
+        out = []
+        for r in rows:
+            items = self._query(
+                "SELECT id,path,size,filename,url FROM images WHERE sha1=? AND status='done' ORDER BY id",
+                (r["sha1"],),
+            )
+            out.append({"sha1": r["sha1"], "count": r["c"], "bytes": r["bytes"],
+                        "items": [dict(x) for x in items]})
+        return out
+
+    def list_unscored(self, limit: int = 2000) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT * FROM images WHERE status='done' AND path<>'' AND quality_score<=0 ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(r) for r in rows]
+
+    def list_unembedded(self, limit: int = 2000) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT * FROM images WHERE status='done' AND path<>'' AND embedding IS NULL ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(r) for r in rows]
+
+    def update_quality(self, image_id: int, score: float, blur: float, is_hd: bool) -> None:
+        self._exec(
+            "UPDATE images SET quality_score=?, blur_score=?, is_hd=? WHERE id=?",
+            (float(score), float(blur), 1 if is_hd else 0, image_id),
+        )
+
+    def set_embedding(self, image_id: int, blob: bytes) -> None:
+        self._exec("UPDATE images SET embedding=? WHERE id=?", (sqlite3.Binary(blob), image_id))
+
+    def list_embedded(self, limit: int = 100000) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT id,path,filename,url,ai_category,ai_keywords,ai_desc,width,height,fmt,size,"
+            "quality_score,is_hd,embedding,tags,domain,collected_at,created_at FROM images"
+            " WHERE status='done' AND embedding IS NOT NULL ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(r) for r in rows]
 
     # ---------------- V2 备份 ----------------
     def backup_to(self, dest: Path) -> Path:

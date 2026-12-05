@@ -43,7 +43,7 @@ class TasksPage(Page):
         root.setContentsMargins(28, 22, 28, 22)
         root.setSpacing(14)
 
-        header = PageHeader("下载任务", "同时管理多个采集与下载任务，实时查看进度和速度")
+        header = PageHeader("下载管理器", "同时管理多个采集与下载任务，实时查看进度、速度与失败恢复")
         self.btn_new = primary_button("新建任务", "plus")
         self.btn_new.clicked.connect(lambda: self.request_navigate.emit(0))
         self.btn_clean = ghost_button("清理已完成", "trash")

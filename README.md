@@ -1,85 +1,113 @@
-# Web 图片爬虫管理器 V2.0 专业增强版
+# Web 图片爬虫管理器 V3.0 旗舰版
 
-Windows 10/11 桌面端网页图片采集与图片资产管理软件。基于 Python + PySide6 构建，集成 Playwright 动态渲染、OpenCV 视觉识别、SQLite 数据层与多线程下载队列；所有采集、识别、下载均为真实执行，界面中不存在演示用假按钮。
+Windows 10/11 桌面端网页图片采集与图片资产管理软件。基于 Python + PySide6 构建，集成 Playwright 动态渲染、QtWebEngine 内置 Bing 浏览器、OpenCV 视觉分析、SQLite 数据层与多线程下载队列。所有采集、识别、下载均为真实执行，界面中不存在演示用假按钮或模拟数据。
 
-> V2.0 在 V1.0 的同一个项目与同一个数据库上升级，保留原有功能，并自动迁移 V1 数据（任务、图片、设置）。
+> V3.0 在 V1/V2 的同一项目、同一数据库上升级，保留全部旧功能，并自动迁移旧数据（任务、图片、设置、规则、统计）。
 
-![数据总览](screenshots/page_0.png)
+![首页仪表盘](screenshots/page_0.png)
 
-## 一、V2.0 功能
+## 一、V3.0 核心功能
 
-### 1. 智能网页采集
+### 1. AI 网页结构识别（高清图片识别）
 
-- 静态 HTML 与 JavaScript 动态渲染两种模式，Playwright Chromium 真实浏览器渲染
-- 懒加载滚动、无限滚动（高度稳定自动停止）、自动翻页（`rel=next` 或自定义选择器）
-- 多层链接采集、同域名限制、页数与深度上限
-- 批量 URL 导入、网站规则保存与一键复用
-- 自动网页结构分析：判定静态/动态、图片属性、脚本注入、iframe、下一页线索
-- 广告图与无效资源过滤，采集来源逐张记录
-- robots.txt 校验；不绕过验证码、登录或身份验证
+- 识别原图地址、缩略图地址、`srcset` 最大候选、懒加载属性、CSS 背景图、`og:image` 与链接型图片
+- 自动去 WordPress 尺寸后缀、`/thumb/` 目录与缩略词，优先还原原图
+- 网页结构报告：原图数、缩略图数、背景图数、格式分布、静态/动态、懒加载/无限滚动/分页线索与采集建议
+- 可在分析结果中直接创建采集任务，跳转下载管理器
 
-### 2. AI 图片智能识别
+![高清图片识别](screenshots/page_2.png)
+
+### 2. AI 图片中心
 
 - 本地规则分类：人物 / 动物 / 风景 / 建筑 / 商品 / 插画 / 其他
-- OpenCV Haar 人脸、肤色占比、边缘密度、饱和度、SVG 等特征联合判定
-- 可选远程视觉模型（OpenAI 兼容 `/chat/completions` 接口，Base64 传图），自动生成分类、关键词、描述与置信度
-- AI 不可用或未配置时自动回退本地规则，不阻塞采集与下载
-- 感知哈希（dHash）相似图检测与相同图片去重
+- OpenCV 人脸、肤色、边缘密度、饱和度、SVG 等特征联合判定；可选 OpenAI 兼容视觉接口
+- 质量评分：分辨率、Laplacian 清晰度、曝光对比与文件体积综合评分；标记模糊图与高清图
+- 视觉向量索引：HSV、饱和度、明度与灰度纹理共 112 维，本地计算，不上传图片
+- 文字搜图：文件名 / URL / AI 关键词 / 描述 / 分类 / 标签 + 颜色与纹理向量混合排序
+- 感知哈希（dHash）相似图分组、重复图片清理
 
-### 3. 专业多线程下载
+![AI 图片中心](screenshots/page_3.png)
 
-- 多任务并行、可配置线程数、全局令牌桶限速
-- HTTP Range 断点续传（服务器支持时）、失败自动重试、指数退避
-- 队列管理：暂停 / 继续 / 停止，超过并行上限自动排队
-- 文件完整性校验（Pillow 解码验证）、SHA1 与感知哈希双重去重
-- 实时速度、进度与失败原因展示
-- 软件重启后自动恢复未完成任务
+### 3. 独立图片搜索中心
 
-### 4. 图片质量筛选
+- 关键词、分类、格式、来源域名、标签、最小宽度、最低质量、仅高清多条件组合
+- 按相关度 / 质量 / 大小 / 最新排序，36 张一页的分页结果
+- 六列卡片网格、双击大图预览、对搜索结果补下载
 
-- 最小/最大宽高、最小/最大文件大小、格式白名单
-- 过滤缩略图、低清图、损坏图；高清优先
-- 批量下载页与采集页均可自定义条件
+![图片搜索](screenshots/page_4.png)
 
-### 5. 图片智能管理
+### 4. 专业图片资源库
 
-- 按网站 / 日期 / 图片类型 / AI 分类自动归档
-- 批量重命名（模板）、格式转换（JPEG/PNG/WEBP/BMP）、压缩（质量与最长边）
-- 批量导出、收藏夹、标签管理、分类与关键词检索
-- 图片资源库缩略图预览、收藏与标签筛选
+- 网格视图、瀑布流视图、表格视图三种浏览方式；瀑布流滚动到底自动加载更多
+- 分类、收藏、标签筛选，文件名 / 关键词 / 描述搜索
+- 批量收藏、标签、重命名、格式转换、压缩、导出、删除
+- 重复图片分组清理：每组保留最早一张，只删除下载目录内文件与数据库记录
 
-### 6. 高级网络
+![瀑布流](screenshots/page_5_waterfall.png)
 
-- HTTP / HTTPS、HTTP 代理、SOCKS5 代理（含用户名密码）
-- 自定义 User-Agent、Cookie、请求超时、请求频率与间隔
-- 网络连接测试、出口 IP 查询、下载测速
-- 代理同时作用于 requests 与 Playwright 渲染
+### 5. 高清采集
 
-### 7. 自动化工作流
+- 原图优先、缩略图自动回退；原图 404 时继续尝试缩略图并记录最终地址
+- `srcset` 选择最大候选、懒加载属性与父级原图链接
+- 仅下载高清模式：短边小于 1080 的图片跳过
+- 下载完成后真实解码，记录宽高、格式、体积、质量分与 SHA1
 
-- 可视化流程：网页分析 → 图片提取 → 图片筛选 → 图片去重 → AI 分类 → 批量下载 → 自动归档
-- 支持手动执行与定时执行（每 30 分钟 / 1 小时 / 6 小时 / 每天指定时间）
-- 流程日志、执行状态、启用/停用、编辑与删除
+### 6. 可视化拖拽工作流
 
-### 8. 数据统计中心
+- 九类节点：网页输入、网页分析、图片提取、高清识别、图片筛选、AI 分类、图片去重、下载任务、自动归档
+- 节点拖动、端口连线、双击改参数、Delete 删除；工作流保存 / 加载 JSON / 清空
+- 真实线性执行：抓取分析 → 提取 → 高清筛选 → 格式/尺寸过滤 → 本地分类 → URL+尺寸去重 → 并发下载 → 按分类/格式归档
+- 支持暂停、停止、日志与进度；默认蛇形布局，连线不穿过节点
 
-- 累计采集网页、发现图片、下载图片、今日采集/下载、实时速度、运行任务、磁盘占用
-- 近 7 日采集与下载趋势、图片格式占比、分类占比、下载成功率
-- 每日统计持久化，V1 历史数据自动回填
+![自动化工作流](screenshots/page_7.png)
 
-### 9. 十页专业深色 UI
+### 7. 内置 Bing 浏览器
 
-数据总览、网页采集、智能图片识别、图片资源库、批量下载、下载任务、网站规则库、自动化任务、网络代理、系统设置；另有内置浏览器、批量管理、历史记录、关于四个辅助页。深色科技风、蓝色主色、卡片式布局，支持深色 / 浅色 / 跟随系统即时切换。
+- QtWebEngine 内核，地址栏输入网址直接访问，输入关键词直接走 Bing 搜索
+- 保留 V2 的渲染后 DOM 提图：图片、懒加载、`srcset`、背景图、`og:image`
+- 提取后可创建下载任务，也可勾选「提取后自动下载」
+- Cookie 与下载目录沿用全局配置
+
+![Bing 内置浏览器](screenshots/page_12.png)
+
+### 8. 网络监控
+
+- 真实请求计数、活动连接、失败请求、累计流量与平均速度
+- 最近请求事件表（时间、类型、状态、地址、耗时、字节）
+- HTTP / HTTPS / SOCKS5 代理，UA、Cookie、超时、请求频率与间隔；连通性测试、出口 IP、下载测速
+
+### 9. 数据统计中心
+
+- 八个核心指标：网站、网页、发现、高清、下载、重复、成功率、总体积
+- 30 日发现 / 下载 / 高清趋势，格式与分类环图，来源站点排行
+- 全部来自本地 SQLite 与每日统计，不使用随机模拟数据
+
+![数据统计](screenshots/page_10.png)
+
+### 10. 十二页深色 UI
+
+首页仪表盘、智能网页采集、高清图片识别、AI 图片中心、图片搜索、图片资源库、下载管理器、自动化工作流、网站规则管理、网络监控、数据统计、系统设置；另有 Bing 浏览器、批量下载、批量管理、历史记录、关于五个辅助页。支持深色 / 浅色 / 跟随系统即时切换。
+
+### 11. 插件接口
+
+`plugins/` 目录下的 Python 文件会在启动时加载；实现 `on_startup(app)`、`on_task_started(task)`、`on_task_finished(task)`、`on_image_downloaded(row)` 等函数即可扩展。插件异常被隔离，不影响主程序。
+
+### 12. 数据兼容与迁移
+
+- `SCHEMA_VERSION=3`，旧库启动自动迁移，失败不破坏原库
+- 新增原图、缩略图、域名、质量分、模糊分、高清标记、向量、采集时间等字段
+- 历史数据回填：采集时间、域名、高清判定
+- 独立迁移工具 `tools/migrate_db.py`，迁移前自动备份 `*.backup-v3-时间戳`
 
 ## 二、安装与运行
 
 ### 安装版（推荐）
 
-双击 `WebImageCrawler_Setup_v2.0.0.exe`。默认安装到 `D:\Web图片爬虫管理器`（无 D 盘时安装到用户目录），自动创建开始菜单与桌面快捷方式，自带 Playwright Chromium 内核，无需额外安装浏览器。
+双击 `WebImageCrawler_Setup_v3.0.0.exe`。默认安装到 `D:\Web图片爬虫管理器`（无 D 盘时安装到用户目录），自动创建开始菜单与桌面快捷方式，自带 Playwright Chromium 内核。
 
 ### 便携版
 
-解压 `WebImageCrawler_Portable_v2.0.0.zip`，双击 `WebImageCrawler.exe`。便携版同样内置 Chromium 内核。
+解压 `WebImageCrawler_Portable_v3.0.0.zip`，双击 `WebImageCrawler.exe`，不写注册表。
 
 ### 源码运行
 
@@ -98,61 +126,29 @@ python src\main.py
 | 配置 | `%APPDATA%\WebImageCrawler\config.json` |
 | 数据库 | `%APPDATA%\WebImageCrawler\crawler.db` |
 | 日志 | `%APPDATA%\WebImageCrawler\logs\app.log` |
-| 浏览器数据 | `%APPDATA%\WebImageCrawler\webengine\` |
-| 默认下载目录 | `D:\网页爬虫图片\Downloads`（可在设置中修改） |
+| WebEngine | `%APPDATA%\WebImageCrawler\webengine\` |
 
-V1.0 用户首次启动 V2.0 时，数据库自动迁移到 schema v2：补充任务类型、规则、工作流、AI 字段、收藏与标签，按历史数据回填每日统计，原有任务与图片不丢失。系统设置页提供「备份数据库」。
-
-## 四、项目结构
-
-```
-src/main.py                     程序入口（含 --render-test 打包自检）
-src/webcrawler/
-  config.py                     配置默认值与读写
-  db.py                         SQLite 数据层、schema 迁移、统计
-  crawler/fetcher.py            请求、限速、robots、Playwright 渲染
-  crawler/parser.py             网页结构分析、图片与链接提取
-  crawler/spider.py             采集调度、分页、深度、规则
-  crawler/downloader.py         并发下载、限速、断点续传、校验
-  services/analysis.py          哈希、质量检测、分类、相似、转换压缩
-  services/task_worker.py       单任务采集/下载工作线程
-  services/task_manager.py      任务队列、并行上限、异常恢复
-  services/workflow.py          自动化工作流与定时调度
-  services/network.py           代理测试、出口 IP、测速
-  services/updater.py           GitHub 版本检查
-  ui/                           主窗口、主题、图表、各功能页面
-tests/                          数据层、引擎、UI、端到端测试与截图脚本
-installer/                      Inno Setup 安装脚本
-versions/                       按版本归档的交付目录
-```
-
-## 五、构建与测试
+V1/V2 用户无需手动操作，首次启动 V3 自动升级数据库。需要单独迁移时：
 
 ```powershell
-# 测试
-python tests\test_db_v2.py
-python tests\test_analysis.py
-python tests\test_crawler_v2.py
-python tests\test_downloader_v2.py
-python tests\test_v2_ui.py
-python tests\e2e_ui.py
-
-# 打包（需先准备 build_assets\browsers 下的 Chromium 无头内核）
-python tools\make_icon.py
-python -m PyInstaller build.spec --noconfirm --clean
-# 安装包
-& "C:\Users\Administrator\AppData\Local\Programs\Inno Setup 6\ISCC.exe" installer\installer.iss
+python tools\migrate_db.py --db "%APPDATA%\WebImageCrawler\crawler.db"
 ```
 
-## 六、使用边界
+## 四、开发与测试
 
-- 仅采集用户有权访问和使用的公开图片；遵守目标网站 robots.txt、服务条款与版权要求。
-- 不绕过验证码、登录、付费墙或其他身份验证机制。
-- 请合理设置并发、请求间隔与限速，避免对目标站点造成压力。
-- 远程 AI 识别会将图片发送到用户自行配置的接口；未启用时全部在本地处理。
+```powershell
+python -m compileall -q src
+python tests\test_v3.py
+python tests\test_db_v2.py
+python tests\test_crawler_v2.py
+python tests\test_analysis.py
+python tests\test_v2_ui.py
+```
 
-## 七、版本
+测试与发布说明见 `docs/V3.0_测试报告.md`。
 
-- V1.0.0：九页界面、基础采集与下载、内置浏览器、深色 UI
-- V1.1：浅色主题与即时切换（并入 V2.0）
-- V2.0.0：智能采集、AI 识别、专业下载、质量筛选、图片管理、自动化、统计、十页 UI、V1 数据迁移
+## 五、使用边界
+
+- 仅用于学习研究与有权使用的图片采集；请遵守目标网站服务条款、robots.txt 与版权要求
+- 不绕过验证码、登录或付费墙；不采集隐私数据
+- 远程 AI 识别会把图片发送到用户自行配置的接口，启用前请确认合规

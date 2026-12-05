@@ -207,6 +207,25 @@ class PageFetcher:
 
     # ---------- HTML ----------
     def fetch_html(self, url: str, render: Optional[bool] = None) -> Tuple[str, str]:
+        """返回 (html, final_url)，并记录网络监控。"""
+        from ..services.monitor import monitor
+        started = monitor.begin(url, "render" if render else "page")
+        ok = False
+        nbytes = 0
+        err = ""
+        try:
+            html, final = self._fetch_html(url, render)
+            ok = True
+            nbytes = len(html or "")
+            return html, final
+        except Exception as exc:
+            err = str(exc) or exc.__class__.__name__
+            raise
+        finally:
+            monitor.end(url, started, ok=ok, nbytes=nbytes,
+                        kind="render" if render else "page", note=err)
+
+    def _fetch_html(self, url: str, render: Optional[bool] = None) -> Tuple[str, str]:
         """返回 (html, final_url)。render 为 None 时按配置决定是否用浏览器渲染。"""
         if self.robots is not None and not self.robots.allowed(url):
             raise RobotsDenied(url)

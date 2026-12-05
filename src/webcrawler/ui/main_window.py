@@ -1,7 +1,10 @@
-"""主窗口：左侧 10 项专业导航 + 顶部状态栏 + 辅助页面（浏览器/批量管理/历史/关于）。"""
+"""主窗口：左侧 12 项 V3 专业导航 + 顶部状态栏 + 辅助页面（Bing 浏览器/批量下载/管理/历史/关于）。"""
 from __future__ import annotations
 
 from typing import List, Optional
+
+import sys
+from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QIcon
@@ -21,6 +24,7 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME, APP_VERSION
 from ..config import Config
 from ..db import db
+from ..plugins import PluginManager
 from ..services.task_manager import TaskManager
 from ..services.workflow import AutomationService
 from . import icons
@@ -31,43 +35,52 @@ from .pages.batch import BatchDownloadPage
 from .pages.browser import BrowserPage
 from .pages.browse import BrowsePage
 from .pages.crawl import CrawlPage
+from .pages.hd import HDPage
 from .pages.history import HistoryPage
 from .pages.home import HomePage
 from .pages.library import LibraryPage
 from .pages.manage import ManagePage
 from .pages.network import NetworkPage
 from .pages.rules import RulesPage
+from .pages.search import SearchPage
 from .pages.settings import SettingsPage
+from .pages.stats import StatsPage
 from .pages.tasks import TasksPage
+from .pages.workflow import WorkflowPage
 from .theme import COLORS, current_name as current_theme, resolve as resolve_theme
 from .utils import human_speed
 from .widgets import IconButton, toast
 
 PAGE_DASHBOARD = 0
 PAGE_CRAWL = 1
-PAGE_AI = 2
-PAGE_LIBRARY = 3
-PAGE_BATCH = 4
-PAGE_TASKS = 5
-PAGE_RULES = 6
+PAGE_HD = 2
+PAGE_AI = 3
+PAGE_SEARCH = 4
+PAGE_LIBRARY = 5
+PAGE_TASKS = 6
 PAGE_AUTOMATION = 7
-PAGE_NETWORK = 8
-PAGE_SETTINGS = 9
-PAGE_BROWSER = 10
-PAGE_MANAGE = 11
-PAGE_HISTORY = 12
-PAGE_ABOUT = 13
+PAGE_RULES = 8
+PAGE_NETWORK = 9
+PAGE_STATS = 10
+PAGE_SETTINGS = 11
+PAGE_BROWSER = 12
+PAGE_BATCH = 13
+PAGE_MANAGE = 14
+PAGE_HISTORY = 15
+PAGE_ABOUT = 16
 
 NAV_ITEMS = [
-    ("数据总览", "home"),
-    ("网页采集", "globe"),
-    ("智能图片识别", "spark"),
+    ("首页仪表盘", "home"),
+    ("智能网页采集", "globe"),
+    ("高清图片识别", "spark"),
+    ("AI 图片中心", "image"),
+    ("图片搜索", "search"),
     ("图片资源库", "grid"),
-    ("批量下载", "sheet"),
-    ("下载任务", "download"),
-    ("网站规则库", "magnet"),
-    ("自动化任务", "clock"),
-    ("网络代理", "shield"),
+    ("下载管理器", "download"),
+    ("自动化工作流", "clock"),
+    ("网站规则管理", "magnet"),
+    ("网络监控", "shield"),
+    ("数据统计", "chart"),
     ("系统设置", "gear"),
 ]
 
@@ -116,7 +129,7 @@ class MainWindow(QMainWindow):
         brand_text.setSpacing(0)
         name = QLabel("图片爬虫管理器")
         name.setObjectName("BrandName")
-        sub = QLabel(f"V{APP_VERSION} · 专业增强版")
+        sub = QLabel(f"V{APP_VERSION} · 旗舰版 Ultimate")
         sub.setObjectName("BrandSub")
         brand_text.addWidget(name)
         brand_text.addWidget(sub)
@@ -219,6 +232,12 @@ class MainWindow(QMainWindow):
             f"padding:0 10px; color:{COLORS['cyan']}; font-size:12px;"
         )
         top_lay.addWidget(self.speed_chip)
+        btn_batch = IconButton("sheet", "批量下载")
+        btn_batch.clicked.connect(lambda: self.switch_page(PAGE_BATCH))
+        top_lay.addWidget(btn_batch)
+        btn_bing = IconButton("browser", "Bing 内置浏览器")
+        btn_bing.clicked.connect(lambda: self.switch_page(PAGE_BROWSER))
+        top_lay.addWidget(btn_bing)
         btn_settings = IconButton("gear", "系统设置")
         btn_settings.clicked.connect(lambda: self.switch_page(PAGE_SETTINGS))
         top_lay.addWidget(btn_settings)
@@ -232,23 +251,26 @@ class MainWindow(QMainWindow):
         # ================= 页面 =================
         self.home = HomePage(config, self.manager)
         self.crawl = CrawlPage(config, self.manager)
+        self.hd_page = HDPage(config, self.manager)
         self.ai_page = AIPage(config, self.manager)
+        self.search_page = SearchPage(config, self.manager)
         self.library = LibraryPage(config, self.manager)
-        self.batch = BatchDownloadPage(config, self.manager)
         self.tasks = TasksPage(config, self.manager)
         self.rules = RulesPage(config, self.manager)
         self.automation = AutomationService(config, self.manager, self)
-        self.automation_page = AutomationPage(config, self.manager, self.automation)
+        self.automation_page = WorkflowPage(config, self.manager)
         self.network = NetworkPage(config, self.manager)
+        self.stats_page = StatsPage(config, self.manager)
         self.settings = SettingsPage(config, self.manager)
         self.browser = BrowserPage(config, self.manager)
+        self.batch = BatchDownloadPage(config, self.manager)
         self.manage = ManagePage(config, self.manager)
         self.history = HistoryPage(config, self.manager)
         self.about = AboutPage(config, self.manager)
         self.pages = [
-            self.home, self.crawl, self.ai_page, self.library, self.batch, self.tasks,
-            self.rules, self.automation_page, self.network, self.settings,
-            self.browser, self.manage, self.history, self.about,
+            self.home, self.crawl, self.hd_page, self.ai_page, self.search_page, self.library,
+            self.tasks, self.automation_page, self.rules, self.network, self.stats_page, self.settings,
+            self.browser, self.batch, self.manage, self.history, self.about,
         ]
         for page in self.pages:
             self.stack.addWidget(page)
@@ -283,6 +305,16 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self.automation.start()
+
+        # 插件：plugins/*.py，失败不影响主程序
+        try:
+            base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[3]
+            self.plugins = PluginManager(base / "plugins", log=lambda msg: None)
+            self.plugins.load_all()
+            self.plugins.emit("startup", {"config": self.config, "app_version": APP_VERSION})
+            self.manager.finished.connect(lambda task_id, summary: self.plugins.emit("task_finished", task_id, summary))
+        except Exception:
+            self.plugins = None
 
         # 恢复窗口状态
         geo = self.config.get("window_geometry") or ""

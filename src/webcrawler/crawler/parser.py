@@ -53,6 +53,13 @@ class ImageCandidate:
     alt: str = ""
     source: str = "img"          # img / srcset / css / link
     referer: str = ""
+    original_url: str = ""
+    thumb_url: str = ""
+    hd_hint: int = 0
+
+    @property
+    def best_url(self) -> str:
+        return self.original_url or self.url
 
 
 @dataclass
@@ -132,8 +139,23 @@ def _style_urls(style: str) -> Iterable[str]:
         yield m.group(1)
 
 
+def guess_original(url: str) -> str:
+    """从常见缩略图命名还原原图地址（保守策略，仅在明显规则下替换）。"""
+    if not url:
+        return url
+    path, sep, query = url.partition("?")
+    base = path
+    # WordPress 等常见尺寸后缀：-300x200 / _300x200
+    base = re.sub(r"([-_])\d{2,4}x\d{2,4}(?=\.(?:jpe?g|png|webp|gif|bmp))", "", base, flags=re.I)
+    # 常见缩略词尾
+    base = re.sub(r"([-_](?:thumb|thumbnail|small|mini|tiny|preview|lowres))(?=\.(?:jpe?g|png|webp|gif))", "", base, flags=re.I)
+    # 目录形式 /thumb/xx.jpg → /xx.jpg
+    base = re.sub(r"/(?:thumb|thumbs|thumbnail|small|preview)/", "/", base, flags=re.I)
+    return base + (sep + query if sep else "")
+
+
 def extract_images(html: str, page_url: str, base_url: str = "", include_css: bool = True) -> List[ImageCandidate]:
-    """解析 HTML 中的所有图片候选地址。"""
+    """解析 HTML 中的所有图片候选，并关联原图 / 缩略图。"""
     if not html:
         return []
     soup = BeautifulSoup(html, "lxml")
@@ -144,22 +166,29 @@ def extract_images(html: str, page_url: str, base_url: str = "", include_css: bo
 
     found: dict[str, ImageCandidate] = {}
 
-    def add(raw: str, source: str, width: int = 0, height: int = 0, alt: str = "") -> None:
+    def add(raw: str, source: str, width: int = 0, height: int = 0, alt: str = "",
+            original: str = "", thumb: str = "") -> None:
         url = normalize_url(base, raw)
         if not url:
             return
         fmt = guess_ext(url)
-        if source in ("img", "srcset", "css") and not fmt:
-            # 无扩展名的图片地址（如 CDN 动态地址）仍然保留，下载时按 Content-Type 判定
-            fmt = ""
-        if url in found:
-            cand = found[url]
+        orig = normalize_url(base, original) if original else ""
+        th = normalize_url(base, thumb) if thumb else ""
+        key = orig or url
+        if key in found:
+            cand = found[key]
             cand.width = max(cand.width, width)
             cand.height = max(cand.height, height)
+            if th and not cand.thumb_url:
+                cand.thumb_url = th
+            if url != key and not cand.thumb_url:
+                cand.thumb_url = url
             return
-        found[url] = ImageCandidate(
-            url=url, page_url=page_url, fmt=fmt, width=width, height=height,
+        found[key] = ImageCandidate(
+            url=key, page_url=page_url, fmt=guess_ext(key) or fmt, width=width, height=height,
             alt=alt, source=source, referer=page_url,
+            original_url=orig or (key if source in ("srcset", "lazy", "link", "css") else ""),
+            thumb_url=th or (url if url != key else ""),
         )
 
     # 1) img / source / 其它带 src 的标签
@@ -171,41 +200,68 @@ def extract_images(html: str, page_url: str, base_url: str = "", include_css: bo
             dw, dh = _parse_dim_hint(tag)
             w = w or dw
             h = h or dh
+        best_src = ""
+        best_w = w
         for attr in SRCSET_ATTRS:
             val = tag.get(attr)
             if val:
                 picked = parse_srcset(val)
                 if picked:
-                    add(picked[0], "srcset", picked[1] or w, h, alt)
-        src = tag.get("src")
-        if src:
-            add(src, "img", w, h, alt)
-        for attr in LAZY_ATTRS:
+                    if picked[1] >= best_w:
+                        best_src, best_w = picked[0], picked[1] or best_w
+        src = tag.get("src") or ""
+        thumb = src if src and src != best_src else ""
+        original = best_src
+        for attr in ("data-original", "data-zoom-image", "data-large-src", "data-hi-res-src",
+                     "data-src-large", "data-original-url", "data-full", "data-image-large"):
             val = tag.get(attr)
-            if val and isinstance(val, str):
-                add(val, "lazy", w, h, alt)
+            if isinstance(val, str) and val.strip():
+                original = val
+                thumb = thumb or src
+                break
+        if not original:
+            for attr in LAZY_ATTRS:
+                val = tag.get(attr)
+                if isinstance(val, str) and val.strip():
+                    original = val
+                    thumb = thumb or src
+                    break
+        if not original:
+            original = src
+        if original:
+            add(original, "srcset" if original != src else "img", best_w or w, h, alt,
+                original=original, thumb=thumb)
+        # 父级 <a href="原图"> 关联
+        parent = tag.find_parent("a", href=True)
+        if parent and guess_ext(parent["href"]):
+            orig = normalize_url(base, parent["href"])
+            if orig:
+                add(orig, "link", w, h, alt, original=orig, thumb=original)
         style = tag.get("style")
         if style and include_css:
             for u in _style_urls(style):
-                add(u, "css", w, h, alt)
+                add(u, "css", w, h, alt, original=u)
 
-    # 2) 内联样式表 / <style> 中的背景图
+    # 2) 内联样式表 / <style> 及任意元素的 background-image
     if include_css:
         for style_tag in soup.find_all("style"):
             for u in _style_urls(style_tag.get_text() or ""):
-                add(u, "css")
+                add(u, "css", original=u)
+        for node in soup.find_all(style=True):
+            for u in _style_urls(node.get("style") or ""):
+                add(u, "css", original=u)
 
     # 3) og:image 等 meta
     for meta in soup.find_all("meta"):
         prop = (meta.get("property") or meta.get("name") or "").lower()
         if prop in ("og:image", "twitter:image", "twitter:image:src"):
-            add(meta.get("content") or "", "meta")
+            add(meta.get("content") or "", "meta", original=meta.get("content") or "")
 
     # 4) 链接型图片（<a href="xxx.jpg">）
     for a in soup.find_all("a", href=True):
         href = a["href"]
         if guess_ext(href) in ("jpg", "jpeg", "png", "webp", "gif", "bmp", "svg"):
-            add(href, "link")
+            add(href, "link", original=href)
 
     return list(found.values())
 
@@ -242,6 +298,10 @@ class PageStructure:
     frames: int = 0
     has_next: bool = False
     infinite_hint: bool = False
+    original_count: int = 0
+    thumb_count: int = 0
+    background_count: int = 0
+    formats: Dict[str, int] = field(default_factory=dict)
 
     @property
     def dynamic_likely(self) -> bool:
@@ -253,6 +313,12 @@ class PageStructure:
         bits = [f"静态图片 {self.images_static}"]
         if self.lazy_attrs:
             bits.append(f"懒加载属性 {self.lazy_attrs}")
+        if self.original_count:
+            bits.append(f"原图候选 {self.original_count}")
+        if self.thumb_count:
+            bits.append(f"缩略图关联 {self.thumb_count}")
+        if self.background_count:
+            bits.append(f"背景图 {self.background_count}")
         if self.scripts:
             bits.append(f"脚本 {self.scripts}")
         if self.frames:
@@ -262,6 +328,32 @@ class PageStructure:
         if self.infinite_hint:
             bits.append("疑似无限滚动")
         return "、".join(bits)
+
+    def recommendation(self) -> str:
+        if self.dynamic_likely:
+            return "建议启用 JavaScript 渲染 + 懒加载滚动"
+        if self.lazy_attrs:
+            return "建议开启懒加载滚动，优先使用原图属性"
+        if self.infinite_hint:
+            return "建议开启无限滚动，并限制最大轮次"
+        return "静态解析即可，可开启自动翻页"
+
+    def report(self) -> Dict[str, object]:
+        return {
+            "images_static": self.images_static,
+            "lazy_attrs": self.lazy_attrs,
+            "scripts": self.scripts,
+            "json_scripts": self.json_scripts,
+            "frames": self.frames,
+            "has_next": self.has_next,
+            "infinite_hint": self.infinite_hint,
+            "original_count": self.original_count,
+            "thumb_count": self.thumb_count,
+            "background_count": self.background_count,
+            "formats": dict(self.formats),
+            "dynamic_likely": self.dynamic_likely,
+            "recommendation": self.recommendation(),
+        }
 
 
 def analyze_structure(html: str, page_url: str) -> PageStructure:
@@ -290,6 +382,16 @@ def analyze_structure(html: str, page_url: str) -> PageStructure:
                "lazyload", "scrollheight", "onscroll", "addEventListener('scroll'", 'addeventlistener("scroll"')
     text = html[:400000].lower()
     st.infinite_hint = any(m in text for m in markers)
+    try:
+        candidates = extract_images(html, page_url)
+        st.original_count = sum(1 for c in candidates if c.original_url)
+        st.thumb_count = sum(1 for c in candidates if c.thumb_url)
+        st.background_count = sum(1 for c in candidates if c.source == "css")
+        for c in candidates:
+            if c.fmt:
+                st.formats[c.fmt] = st.formats.get(c.fmt, 0) + 1
+    except Exception:
+        pass
     return st
 
 

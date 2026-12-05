@@ -10,16 +10,22 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QProgressBar,
+    QScrollArea,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from ...config import Config
@@ -30,6 +36,7 @@ from ..theme import COLORS
 from ..utils import human_size, open_path, reveal_file
 from ..widgets import Card, PageHeader, StatCard, danger_button, ghost_button, toast
 from .base import Page
+from .preview import PreviewDialog
 
 
 class BatchWorker(QThread):
@@ -90,6 +97,118 @@ class BatchWorker(QThread):
         self.finished_all.emit(self.ok, self.failed)
 
 
+class WaterfallCard(QFrame):
+    """瀑布流卡片：按图片宽高比自适应高度，双击打开预览。"""
+
+    activated = Signal(int)
+
+    def __init__(self, row: Dict[str, Any], parent=None) -> None:
+        super().__init__(parent)
+        self.image_id = int(row["id"])
+        self.setObjectName("WaterfallCard")
+        self.setStyleSheet(
+            f"QFrame#WaterfallCard{{background:{COLORS['card']};border:1px solid {COLORS['border']};"
+            "border-radius:10px;} QLabel{background:transparent;border:none;}"
+        )
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 6)
+        lay.setSpacing(2)
+
+        path = row.get("path") or ""
+        pm = QPixmap(path) if path else QPixmap()
+        h = 120
+        if not pm.isNull() and pm.width() > 0:
+            h = max(100, min(300, int(236 * pm.height() / pm.width())))
+            pm = pm.scaled(236, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        img = QLabel()
+        img.setFixedHeight(h)
+        img.setFixedWidth(236)
+        img.setAlignment(Qt.AlignCenter)
+        img.setStyleSheet("border-top-left-radius:9px;border-top-right-radius:9px;")
+        if not pm.isNull():
+            img.setPixmap(pm.copy(0, 0, min(236, pm.width()), min(h, pm.height())))
+        else:
+            img.setText("图片缺失")
+            img.setStyleSheet("color:#8b96ab;background:#111726;")
+        lay.addWidget(img)
+
+        name = QLabel(str(row.get("filename") or Path(path).name))
+        name.setStyleSheet(f"color:{COLORS['text']};padding:4px 8px 0 8px;font-size:12px;")
+        name.setToolTip(path)
+        lay.addWidget(name)
+        meta = QLabel(
+            f"{row.get('width') or 0}×{row.get('height') or 0} · "
+            f"{human_size(row.get('size') or 0)} · {row.get('ai_category') or '未分类'}"
+        )
+        meta.setStyleSheet("color:#8b96ab;padding:0 8px 2px 8px;font-size:11px;")
+        lay.addWidget(meta)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        self.activated.emit(self.image_id)
+        super().mouseDoubleClickEvent(event)
+
+
+class WaterfallView(QScrollArea):
+    """多列瀑布流 + 滚动到底自动加载更多。"""
+
+    activated = Signal(int)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._rows: List[Dict[str, Any]] = []
+        self._shown = 0
+        self._cols: List[QVBoxLayout] = []
+        self._heights: List[int] = []
+        self._container: QWidget | None = None
+        self.verticalScrollBar().valueChanged.connect(self._maybe_more)
+
+    def reset(self, rows: List[Dict[str, Any]]) -> None:
+        self._rows = rows
+        self._shown = 0
+        if self._container is not None:
+            self._container.deleteLater()
+        self._container = QWidget()
+        self._container.setStyleSheet("background:transparent;")
+        outer = QHBoxLayout(self._container)
+        outer.setContentsMargins(2, 2, 2, 2)
+        outer.setSpacing(10)
+        self._cols = []
+        self._heights = []
+        for _ in range(4):
+            col = QVBoxLayout()
+            col.setSpacing(10)
+            outer.addLayout(col, 1)
+            self._cols.append(col)
+            self._heights.append(0)
+        self.setWidget(self._container)
+        self._append(36)
+
+    def _append(self, count: int) -> None:
+        chunk = self._rows[self._shown:self._shown + count]
+        for row in chunk:
+            idx = min(range(len(self._heights)), key=lambda i: self._heights[i])
+            card = WaterfallCard(row)
+            card.activated.connect(self.activated.emit)
+            self._cols[idx].addWidget(card)
+            self._heights[idx] += 190 if (row.get("width") or 0) else 150
+        self._shown += len(chunk)
+        if self._shown >= len(self._rows):
+            for col in self._cols:
+                if col.count() == 0 or not col.itemAt(col.count() - 1).spacerItem():
+                    col.addStretch(1)
+        else:
+            self._maybe_more()
+
+    def _maybe_more(self, *_args) -> None:
+        bar = self.verticalScrollBar()
+        if self._shown < len(self._rows) and bar.value() >= bar.maximum() - 240:
+            self._append(36)
+
+
 class LibraryPage(Page):
     request_navigate = Signal(int)
 
@@ -107,11 +226,23 @@ class LibraryPage(Page):
 
         header = PageHeader("图片资源库", "按分类、收藏与标签管理已下载图片，支持批量处理")
         btn_manage = ghost_button("批量管理", "folder")
-        btn_manage.clicked.connect(lambda: self.request_navigate.emit(11))
+        btn_manage.clicked.connect(lambda: self.request_navigate.emit(14))
         btn_dir = ghost_button("打开目录", "external")
         btn_dir.clicked.connect(lambda: open_path(self.config.download_dir))
+        self.btn_grid = ghost_button("网格视图", "grid")
+        self.btn_grid.clicked.connect(lambda: self.toggle_view("grid"))
+        self.btn_flow = ghost_button("瀑布流", "magnet")
+        self.btn_flow.clicked.connect(lambda: self.toggle_view("waterfall"))
+        self.btn_table = ghost_button("表格视图", "sheet")
+        self.btn_table.clicked.connect(lambda: self.toggle_view("table"))
+        btn_dup = ghost_button("重复图片清理", "magnet")
+        btn_dup.clicked.connect(self.clean_duplicates)
         header.add_action(btn_manage)
         header.add_action(btn_dir)
+        header.add_action(self.btn_grid)
+        header.add_action(self.btn_flow)
+        header.add_action(self.btn_table)
+        header.add_action(btn_dup)
         root.addWidget(header)
 
         stats = QHBoxLayout()
@@ -203,9 +334,25 @@ class LibraryPage(Page):
         hv.setStretchLastSection(True)
         self.table.cellDoubleClicked.connect(self.open_row)
         table_card.body.addWidget(self.table)
+        self.grid = QListWidget()
+        self.grid.setViewMode(QListWidget.IconMode)
+        self.grid.setResizeMode(QListWidget.Adjust)
+        self.grid.setMovement(QListWidget.Static)
+        self.grid.setIconSize(QSize(168, 118))
+        self.grid.setGridSize(QSize(190, 172))
+        self.grid.setSpacing(6)
+        self.grid.setWordWrap(True)
+        self.grid.setVisible(False)
+        self.grid.itemDoubleClicked.connect(self.open_grid_item)
+        self.waterfall = WaterfallView()
+        self.waterfall.activated.connect(self.open_by_id)
+        self.waterfall.setVisible(False)
+        table_card.body.addWidget(self.grid, 1)
+        table_card.body.addWidget(self.waterfall, 1)
         root.addWidget(table_card, 1)
 
         self.reload()
+        self.toggle_view("grid")
 
     # ---------- 数据 ----------
     def reload(self) -> None:
@@ -250,8 +397,76 @@ class LibraryPage(Page):
             self.table.setItem(r, 6, QTableWidgetItem("★" if row.get("favorite") else "☆"))
             self.table.setRowHeight(r, 56)
         self.table.setUpdatesEnabled(True)
+        self.grid.clear()
+        for row in rows:
+            path = row.get("path") or ""
+            pm = QPixmap(path) if path else QPixmap()
+            icon = QIcon(pm.scaled(168, 118, Qt.KeepAspectRatio, Qt.SmoothTransformation)) if not pm.isNull() else QIcon()
+            item = QListWidgetItem(
+                icon,
+                f"{row.get('filename') or Path(path).name}\n{row.get('width') or 0}×{row.get('height') or 0}"
+                f" · {row.get('ai_category') or '未分类'}",
+            )
+            item.setData(Qt.UserRole, int(row["id"]))
+            item.setToolTip(path)
+            self.grid.addItem(item)
         self.count_label.setText(f"{len(rows)} 张")
+        if self.waterfall.isVisible():
+            self.waterfall.reset(rows)
         self.refresh_stats()
+
+    def toggle_view(self, mode: str = "grid") -> None:
+        if isinstance(mode, bool):  # 兼容旧调用
+            mode = "grid" if mode else "table"
+        self.grid.setVisible(mode == "grid")
+        self.table.setVisible(mode == "table")
+        self.waterfall.setVisible(mode == "waterfall")
+        self.btn_grid.setEnabled(mode != "grid")
+        self.btn_flow.setEnabled(mode != "waterfall")
+        self.btn_table.setEnabled(mode != "table")
+        if mode == "waterfall":
+            self.waterfall.reset(self._rows)
+
+    def open_by_id(self, image_id: int) -> None:
+        for i, row in enumerate(self._rows):
+            if int(row["id"]) == int(image_id):
+                PreviewDialog(self._rows, i, parent=self).exec()
+                return
+
+    def open_grid_item(self, item: QListWidgetItem) -> None:
+        self.open_by_id(int(item.data(Qt.UserRole)))
+
+    def clean_duplicates(self) -> None:
+        try:
+            groups = db.duplicate_groups(500)
+        except Exception as exc:
+            toast(self, f"读取重复分组失败：{exc}", "error")
+            return
+        if not groups:
+            toast(self, "没有发现重复图片", "info")
+            return
+        extra = sum(int(g["count"]) - 1 for g in groups)
+        total = sum(int(g.get("bytes") or 0) for g in groups)
+        if QMessageBox.question(
+            self, "重复图片清理",
+            f"发现 {len(groups)} 组重复，共 {extra} 张多余副本，约 {human_size(total)}。\n"
+            "每组保留最早一张，删除其余文件与数据库记录，是否继续？",
+        ) != QMessageBox.Yes:
+            return
+        removed = 0
+        for g in groups:
+            items = g.get("items") or []
+            for row in items[1:]:
+                path = Path(row.get("path") or "")
+                try:
+                    if path.exists() and self.config.download_dir in path.parents:
+                        path.unlink()
+                    db.delete_images([int(row["id"])])
+                    removed += 1
+                except Exception:
+                    continue
+        toast(self, f"已清理 {removed} 张重复图片", "success")
+        self.reload()
 
     def refresh_tags(self) -> None:
         current = self.tag_combo.currentData()

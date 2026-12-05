@@ -69,11 +69,23 @@ def main() -> None:
         # V2 演示数据：分类、标签、收藏、规则、流程、每日统计
         cats = ["人物", "动物", "风景", "建筑", "商品", "插画", "其他"]
         for i, row in enumerate(db.list_images(task_id=tid, limit=50)):
-            db.update_image_ai(row["id"], cats[i % len(cats)], f"示例,图片{i + 1}",
+            db.update_image_ai(row["id"], cats[i % len(cats)], f"示例,图片{i + 1},高清",
                                f"{cats[i % len(cats)]}类示例图片，用于界面预览", 0.82, "")
             if i % 4 == 0:
                 db.set_favorite([row["id"]], True)
             db.set_tags([row["id"]], "精选" if i % 3 == 0 else "示例")
+            try:
+                from webcrawler.services import semantic as _sem
+
+                p = Path(row.get("path") or "")
+                if p.exists():
+                    m = _sem.quality_metrics(p)
+                    db.update_quality(int(row["id"]), m["score"], m["blur"], 1 if m["is_hd"] else 0)
+                    emb = _sem.visual_embedding(p)
+                    if emb:
+                        db.set_embedding(int(row["id"]), emb)
+            except Exception:
+                pass
         import time as _time
         for day_offset in range(6, -1, -1):
             day = _time.strftime("%Y-%m-%d", _time.localtime(_time.time() - day_offset * 86400))
@@ -111,21 +123,25 @@ def main() -> None:
     srv = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    for i in range(14):
+    only = os.environ.get("WIC_ONLY_PAGE")
+    pages = [int(only)] if only else list(range(len(win.pages)))
+    for i in pages:
         win.switch_page(i)
         app.processEvents()
-        if i == 10:
+        if i == 12:
+            loaded = []
+            win.browser.view.loadFinished.connect(lambda ok: loaded.append(bool(ok)))
             win.browser.view.setUrl(QUrl("http://127.0.0.1:8765/index.html"))
             import time
 
-            end = time.time() + 10
-            while time.time() < end and win.browser.view.url().toString() in ("", "about:blank", "about:blank#blocked"):
+            end = time.time() + 15
+            while time.time() < end and not loaded:
                 app.processEvents()
                 time.sleep(0.05)
-            end = time.time() + 5
-            while time.time() < end and not win.browser.view.title():
+            # 等待 Chromium 合成层完成首帧绘制
+            for _ in range(30):
                 app.processEvents()
-                time.sleep(0.05)
+                time.sleep(0.1)
             for _ in range(20):
                 app.processEvents()
                 time.sleep(0.03)
@@ -144,6 +160,17 @@ def main() -> None:
         path = OUT / f"{prefix}page_{i}.png"
         pix.save(str(path))
         print("saved", path, pix.size().width(), pix.size().height())
+        if i == 5:
+            # 额外保存瀑布流视图，展示资源库的第二种浏览方式
+            win.library.toggle_view("waterfall")
+            for _ in range(8):
+                app.processEvents()
+                time.sleep(0.05)
+            pix = win.grab()
+            extra = OUT / f"{prefix}page_5_waterfall.png"
+            pix.save(str(extra))
+            print("saved", extra, pix.size().width(), pix.size().height())
+            win.library.toggle_view("grid")
 
     srv.shutdown()
     app.quit()

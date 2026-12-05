@@ -172,6 +172,8 @@ class TaskWorker(QThread):
             items.append(
                 {
                     "url": c.url,
+                    "original_url": c.original_url or c.url,
+                    "thumb_url": c.thumb_url,
                     "filename": "",
                     "fmt": c.fmt,
                     "width": c.width,
@@ -264,6 +266,19 @@ class TaskWorker(QThread):
                     score=res.score,
                     phash=res.phash,
                 )
+                try:
+                    from .semantic import quality_metrics, visual_embedding
+
+                    q = quality_metrics(path)
+                    db.update_quality(
+                        int(row["id"]), float(q.get("score") or 0),
+                        float(q.get("blur") or 0), bool(q.get("is_hd")),
+                    )
+                    blob = visual_embedding(path)
+                    if blob:
+                        db.set_embedding(int(row["id"]), blob)
+                except Exception:
+                    pass
                 updated = db.get_image(int(row["id"]))
                 if updated:
                     self.image_updated.emit(int(row["id"]), updated)
@@ -295,6 +310,22 @@ class TaskWorker(QThread):
         if status == "done":
             fields["finished_at"] = now_str()
             db.bump_daily(downloaded=1, nbytes=int(res.get("size") or 0))
+            try:
+                from .semantic import quality_metrics, visual_embedding
+
+                path = Path(res.get("path") or "")
+                if path.exists():
+                    q = quality_metrics(path)
+                    fields.update(
+                        quality_score=float(q.get("score") or 0),
+                        blur_score=float(q.get("blur") or 0),
+                        is_hd=1 if q.get("is_hd") else 0,
+                    )
+                    blob = visual_embedding(path)
+                    if blob:
+                        db.set_embedding(image_id, blob)
+            except Exception:
+                pass
         elif status == "failed":
             db.bump_daily(failed=1)
         if status == "pending":

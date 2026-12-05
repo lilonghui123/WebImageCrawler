@@ -35,6 +35,7 @@ PATHS = {
     "browser": '<rect x="3" y="4.5" width="18" height="15" rx="2.2"/><path d="M3 9h18"/><circle cx="6.2" cy="6.8" r=".7" fill="CUR" stroke="none"/><circle cx="8.6" cy="6.8" r=".7" fill="CUR" stroke="none"/><circle cx="11" cy="6.8" r=".7" fill="CUR" stroke="none"/>',
     "back": '<path d="M15 5 8 12l7 7"/>',
     "forward": '<path d="m9 5 7 7-7 7"/>',
+    "chart": '<path d="M4 20V4"/><path d="M4 20h16"/><rect x="7.5" y="12" width="3" height="5" rx=".6"/><rect x="12.5" y="8" width="3" height="9" rx=".6"/><rect x="17" y="5.5" width="3" height="11.5" rx=".6"/>',
 }
 
 

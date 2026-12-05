@@ -40,7 +40,9 @@ CATEGORY_WORDS: Dict[str, Tuple[str, ...]] = {
     "建筑": ("建筑", "大楼", "城市", "街", "桥", "塔", "教堂", "室内", "房屋", "天际线",
            "architecture", "building", "city", "street", "bridge", "tower", "interior", "house", "skyline"),
     "商品": ("商品", "产品", "购物", "鞋", "包", "衣服", "手机", "电脑", "相机", "耳机", "家具", "化妆品",
-           "product", "shopping", "shoe", "bag", "clothes", "phone", "laptop", "camera", "headphone", "furniture", "sku", "goods"),
+           "汽车", "车", "办公", "桌子", "椅子", "键盘", "鼠标", "显卡", "硬件", "cpu", "显示器",
+           "product", "shopping", "shoe", "bag", "clothes", "phone", "laptop", "camera", "headphone", "furniture", "sku", "goods",
+           "car", "office", "desk", "keyboard", "mouse", "hardware", "gpu"),
     "插画": ("插画", "漫画", "卡通", "动漫", "图标", "矢量", "海报", "logo", "标志",
            "illustration", "cartoon", "anime", "icon", "vector", "poster", "logo", "clipart"),
 }
@@ -320,6 +322,8 @@ class LocalClassifier:
             if t not in keywords and t not in CATEGORY_WORDS:
                 keywords.append(t)
         keywords = keywords[:8]
+        if color_name not in keywords:
+            keywords.append(color_name + "色")
         if not keywords:
             keywords = [best_cat, color_name]
 

@@ -46,7 +46,7 @@ class HomePage(ScrollPage):
         self._rules: List[Dict[str, Any]] = []
 
         # ---------- 页头 ----------
-        header = PageHeader("数据总览", "采集、识别、下载与图片资产的全局状态")
+        header = PageHeader("首页仪表盘", "采集、识别、下载与图片资产的全局实时状态")
         btn_dir = ghost_button("打开下载目录", "folder")
         btn_dir.clicked.connect(lambda: open_path(self.config.download_dir))
         header.add_action(btn_dir)
@@ -55,26 +55,30 @@ class HomePage(ScrollPage):
         header.add_action(btn_refresh)
         self.add(header)
 
-        # ---------- 8 项统计 ----------
+        # ---------- 10 项 V3 统计 ----------
         grid = QGridLayout()
         grid.setSpacing(12)
+        self.card_sites = StatCard("累计采集网站", "0", "globe", COLORS["accent"])
         self.card_pages = StatCard("累计采集网页", "0", "globe", COLORS["accent"])
         self.card_found = StatCard("累计发现图片", "0", "image", COLORS["cyan"])
+        self.card_hd = StatCard("高清图片", "0", "spark", COLORS["cyan"])
+        self.card_dup = StatCard("重复图片", "0", "sheet", COLORS["danger"])
         self.card_downloaded = StatCard("累计下载图片", "0", "check", COLORS["success"])
-        self.card_today_pages = StatCard("今日采集数量", "0", "spark", COLORS["purple"])
-        self.card_today_dl = StatCard("今日下载数量", "0", "download", COLORS["success"])
+        self.card_today_found = StatCard("今日新增图片", "0", "spark", COLORS["purple"])
         self.card_speed = StatCard("当前下载速度", "0", "download", COLORS["cyan"], "KB/s")
-        self.card_running = StatCard("当前运行任务", "0", "play", COLORS["warn"])
+        self.card_running = StatCard("当前活动任务", "0", "play", COLORS["warn"])
         self.card_disk = StatCard("磁盘占用空间", "0", "folder", COLORS["purple"], "MB")
-        cards = [self.card_pages, self.card_found, self.card_downloaded, self.card_today_pages,
-                 self.card_today_dl, self.card_speed, self.card_running, self.card_disk]
+        cards = [self.card_sites, self.card_pages, self.card_found, self.card_hd, self.card_dup,
+                 self.card_downloaded, self.card_today_found, self.card_speed, self.card_running, self.card_disk]
         for i, card in enumerate(cards):
             card.setMinimumHeight(84)
-            grid.addWidget(card, i // 4, i % 4)
+            grid.addWidget(card, i // 5, i % 5)
         self.addLayout(grid)
-        self.card_found.clicked.connect(lambda: self.request_navigate.emit(3))
-        self.card_downloaded.clicked.connect(lambda: self.request_navigate.emit(3))
-        self.card_running.clicked.connect(lambda: self.request_navigate.emit(5))
+        self.card_found.clicked.connect(lambda: self.request_navigate.emit(5))
+        self.card_hd.clicked.connect(lambda: self.request_navigate.emit(2))
+        self.card_dup.clicked.connect(lambda: self.request_navigate.emit(5))
+        self.card_downloaded.clicked.connect(lambda: self.request_navigate.emit(5))
+        self.card_running.clicked.connect(lambda: self.request_navigate.emit(6))
 
         # ---------- 快速采集 ----------
         hero = Card("快速采集", "输入网页地址直接开始；复杂采集可前往「网页采集」")
@@ -219,10 +223,10 @@ class HomePage(ScrollPage):
         self.table.horizontalHeader().resizeSection(2, 100)
         self.table.horizontalHeader().resizeSection(3, 130)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table.cellDoubleClicked.connect(lambda r, c: self.request_navigate.emit(5))
+        self.table.cellDoubleClicked.connect(lambda r, c: self.request_navigate.emit(6))
         recent.body.addWidget(self.table)
         more = ghost_button("查看全部任务", "download")
-        more.clicked.connect(lambda: self.request_navigate.emit(5))
+        more.clicked.connect(lambda: self.request_navigate.emit(6))
         recent.add_header_widget(more)
         self.add(recent)
 
@@ -270,16 +274,16 @@ class HomePage(ScrollPage):
         self.chk_infinite.setChecked(bool(cfg.get("infinite_scroll", False)))
 
     def refresh_all(self) -> None:
-        totals = db.totals()
-        today = db.today()
+        totals = db.v3_totals() if hasattr(db, "v3_totals") else db.totals()
         snap = self.manager.active_progress()
         running = self.manager.running_count()
+        self.card_sites.set_value(str(totals.get("sites", 0)))
         self.card_pages.set_value(str(totals["pages"]))
         self.card_found.set_value(str(totals["found"]))
+        self.card_hd.set_value(str(totals.get("hd", 0)))
+        self.card_dup.set_value(str(totals.get("duplicates", 0)))
         self.card_downloaded.set_value(str(totals["downloaded"]))
-        self.card_today_pages.set_value(str(today["pages"]))
-        self.card_today_dl.set_value(str(today["downloaded"]))
-        self.card_running.set_value(str(running))
+        self.card_today_found.set_value(str(totals.get("today_found", 0)))
         bytes_done = totals["bytes"]
         if bytes_done >= 1024 ** 3:
             self.card_disk.set_value(f"{bytes_done / 1024 ** 3:.2f}")
@@ -433,10 +437,9 @@ class HomePage(ScrollPage):
             self.card_speed.set_suffix("KB/s")
         self.card_running.set_value(str(self.manager.running_count()))
         if int(time.time()) % 10 == 0:
-            totals = db.totals()
+            totals = db.v3_totals() if hasattr(db, "v3_totals") else db.totals()
             self.card_downloaded.set_value(str(totals["downloaded"]))
-            today = db.today()
-            self.card_today_dl.set_value(str(today["downloaded"]))
+            self.card_today_found.set_value(str(totals.get("today_found", 0)))
 
     def on_state(self, task_id: int, status: str) -> None:
         if task_id == self.current_task_id:

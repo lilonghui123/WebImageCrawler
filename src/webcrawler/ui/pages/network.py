@@ -5,15 +5,18 @@ import time
 from typing import Any, Dict
 from urllib.parse import unquote, urlparse
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
 )
 
@@ -87,11 +90,41 @@ class NetworkPage(Page):
         root.setContentsMargins(28, 22, 28, 22)
         root.setSpacing(14)
 
-        header = PageHeader("网络代理", "HTTP / SOCKS5 代理与请求参数，测试结果来自真实网络请求")
+        header = PageHeader("网络监控", "真实请求计数、连接状态、失败事件，并可配置 HTTP / SOCKS5 代理")
         self.btn_save = primary_button("保存网络设置", "check")
         self.btn_save.clicked.connect(self.save)
         header.add_action(self.btn_save)
         root.addWidget(header)
+
+        from ...services.monitor import monitor
+        from ..widgets import StatCard
+
+        self.monitor = monitor
+        stats = QHBoxLayout()
+        stats.setSpacing(12)
+        self.m_req = StatCard("累计请求", "0", "globe", COLORS["accent"])
+        self.m_active = StatCard("活动连接", "0", "refresh", COLORS["cyan"])
+        self.m_failed = StatCard("失败请求", "0", "close", COLORS["danger"])
+        self.m_speed = StatCard("平均流量", "0", "download", COLORS["success"], "KB/s")
+        for c in (self.m_req, self.m_active, self.m_failed, self.m_speed):
+            c.setMinimumHeight(74)
+            stats.addWidget(c)
+        root.addLayout(stats)
+
+        event_box = Card("最近请求事件", "来自采集、渲染与下载连接的真实请求")
+        self.events = QTableWidget(0, 4)
+        self.events.setHorizontalHeaderLabels(["时间", "类型", "状态", "地址 / 耗时"])
+        self.events.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.events.verticalHeader().setVisible(False)
+        self.events.setMaximumHeight(140)
+        self.events.setEditTriggers(QTableWidget.NoEditTriggers)
+        event_box.body.addWidget(self.events)
+        root.addWidget(event_box)
+
+        self._mon_timer = QTimer(self)
+        self._mon_timer.timeout.connect(self.refresh_monitor)
+        self._mon_timer.start(2000)
+        self.refresh_monitor()
 
         body = QHBoxLayout()
         body.setSpacing(14)
@@ -246,6 +279,20 @@ class NetworkPage(Page):
             "rate_limit": self.rate.value(),
             "delay": self.delay.value(),
         }
+
+    def refresh_monitor(self) -> None:
+        snap = self.monitor.snapshot()
+        self.m_req.set_value(str(snap.get("requests", 0)))
+        self.m_active.set_value(str(snap.get("active", 0)))
+        self.m_failed.set_value(str(snap.get("failed", 0)))
+        self.m_speed.set_value(f"{float(snap.get('avg_speed') or 0) / 1024:.1f}")
+        events = snap.get("events") or []
+        self.events.setRowCount(min(8, len(events)))
+        for i, ev in enumerate(events[:8]):
+            self.events.setItem(i, 0, QTableWidgetItem(str(ev.get("time") or "")))
+            self.events.setItem(i, 1, QTableWidgetItem(str(ev.get("kind") or "")))
+            self.events.setItem(i, 2, QTableWidgetItem("成功" if ev.get("ok") else "失败"))
+            self.events.setItem(i, 3, QTableWidgetItem(f"{ev.get('url')}  ·  {ev.get('ms')} ms"))
 
     def save(self) -> None:
         values = self.collect()

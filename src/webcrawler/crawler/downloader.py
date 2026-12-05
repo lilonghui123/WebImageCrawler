@@ -206,7 +206,9 @@ class DownloadEngine:
     # ---------- 单个下载 ----------
     def download_one(self, item: Dict[str, Any]) -> Dict[str, Any]:
         image_id = int(item["id"])
-        url = item["url"]
+        original_url = (item.get("original_url") or "").strip()
+        thumb_url = (item.get("thumb_url") or "").strip()
+        url = original_url or item["url"]
         result: Dict[str, Any] = {
             "id": image_id, "status": "failed", "error": "", "bytes": 0,
             "url": url, "fmt": item.get("fmt") or "", "path": "",
@@ -284,6 +286,15 @@ class DownloadEngine:
                 last_error = (str(exc) or exc.__class__.__name__)[:200]
                 if self.should_stop():
                     break
+                # 原图失败时回退缩略图，避免整张丢失
+                if thumb_url and url != thumb_url:
+                    url = thumb_url
+                    result["url"] = url
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    continue
                 time.sleep(min(0.8 * (attempt + 1), 3.0))
         result["error"] = last_error or "下载失败"
         if not self.should_stop():
@@ -327,6 +338,9 @@ class DownloadEngine:
         if (self.min_width and 0 < w < self.min_width) or (self.min_height and 0 < h < self.min_height):
             tmp_path.unlink(missing_ok=True)
             return {**result, "status": "skipped", "error": f"尺寸过小（{w}×{h}）"}
+        if self.settings.get("hd_only") and w and h and not (w >= 1920 or h >= 1080):
+            tmp_path.unlink(missing_ok=True)
+            return {**result, "status": "skipped", "error": f"非高清，已跳过（{w}×{h}）"}
 
         if self.duplicate_of and result.get("sha1"):
             dup = self.duplicate_of(result["sha1"], int(result["id"]))

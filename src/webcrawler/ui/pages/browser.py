@@ -1,8 +1,4 @@
-"""内置浏览器：QtWebEngine 渲染真实网页，并直接从渲染后的 DOM 提取图片。
-
-这个页面同时解决了动态网页（JS 渲染）图片无法被普通爬虫发现的问题：
-所见即所得，提取的就是浏览器里已经渲染出来的图片。
-"""
+"""内置 Bing 浏览器：QtWebEngine 渲染真实网页，地址栏可直接 Bing 搜索并从 DOM 提取图片。"""
 from __future__ import annotations
 
 import json
@@ -92,9 +88,31 @@ EXTRACT_JS = r"""
 """
 
 
+BING_HOME = "https://cn.bing.com/?mkt=zh-CN"
+BING_SEARCH = "https://cn.bing.com/search?q={query}&mkt=zh-CN"
+
+
+def _looks_like_url(text: str) -> bool:
+    text = (text or "").strip()
+    if not text or " " in text:
+        return False
+    if text.startswith(("http://", "https://", "file://", "about:")):
+        return True
+    return bool(re.match(r"^(?:[\w-]+\.)+[a-zA-Z]{2,}(?::\d+)?(?:/.*)?$", text))
+
+
+def bing_target(text: str) -> str:
+    """地址栏同时承担网址与 Bing 搜索：像网址就直接访问，否则走 Bing。"""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if _looks_like_url(raw):
+        return raw if raw.startswith(("http://", "https://", "file://", "about:")) else "https://" + raw
+    return BING_SEARCH.format(query=urllib.parse.quote(raw))
+
+
 class BrowserPage(Page):
     extract_done = Signal(int, int, bool)   # task_id, count, auto_download
-
     def __init__(self, config: Config, manager: TaskManager, parent=None) -> None:
         super().__init__(parent)
         self.config = config
@@ -109,7 +127,7 @@ class BrowserPage(Page):
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(10)
 
-        header = PageHeader("内置浏览器", "所见即所得：打开任意网页，直接提取渲染后的真实图片")
+        header = PageHeader("Bing 内置浏览器", "QtWebEngine + Bing 内核：地址栏直接搜索或访问网页，所见即所得提取真实图片")
         self.btn_extract = ghost_button("提取图片", "image")
         self.btn_extract.clicked.connect(lambda: self.extract(auto=False))
         self.btn_extract_dl = primary_button("提取并下载", "download")
@@ -134,17 +152,19 @@ class BrowserPage(Page):
         self.btn_forward.clicked.connect(self.go_forward)
         self.btn_reload = IconButton("refresh", "刷新")
         self.btn_reload.clicked.connect(self.reload_page)
-        for b in (self.btn_back, self.btn_forward, self.btn_reload):
+        self.btn_home = IconButton("home", "Bing 首页")
+        self.btn_home.clicked.connect(self.load_home)
+        for b in (self.btn_back, self.btn_forward, self.btn_reload, self.btn_home):
             bar_lay.addWidget(b)
 
         self.url_edit = QLineEdit()
         self.url_edit.setObjectName("Search")
-        self.url_edit.setPlaceholderText("输入网址，例如 https://example.com/gallery   回车访问")
+        self.url_edit.setPlaceholderText("Bing 搜索：输入关键词并回车；或输入网址，例如 https://example.com/gallery")
         self.url_edit.returnPressed.connect(self.navigate)
         self.url_edit.setMinimumHeight(34)
         bar_lay.addWidget(self.url_edit, 1)
 
-        self.btn_go = primary_button("访问", "external")
+        self.btn_go = primary_button("搜索 / 访问", "external")
         self.btn_go.setFixedHeight(34)
         self.btn_go.clicked.connect(self.navigate)
         bar_lay.addWidget(self.btn_go)
@@ -229,34 +249,25 @@ class BrowserPage(Page):
     def load_home(self) -> None:
         if self.view is None:
             return
-        self.view.setHtml(
-            f"""<html><head><meta charset="utf-8"><style>
-            body{{margin:0;background:{COLORS['bg_alt']};color:{COLORS['text']};
-                 font-family:'Microsoft YaHei UI',sans-serif;display:flex;align-items:center;
-                 justify-content:center;height:100vh;}}
-            .box{{text-align:center;}}
-            h1{{font-size:22px;font-weight:600;margin-bottom:8px;}}
-            p{{color:{COLORS['text_sub']};font-size:13px;line-height:1.9;}}
-            code{{background:{COLORS['card']};padding:2px 8px;border-radius:6px;color:{COLORS['accent']};}}
-            </style></head><body><div class="box">
-            <h1>内置浏览器</h1>
-            <p>在上方地址栏输入网址，或从「网页采集」页点击「在浏览器中打开」<br>
-            页面渲染完成后，点击 <code>提取图片</code> 或 <code>提取并下载</code></p>
-            </div></body></html>""",
-            QUrl("about:blank"),
-        )
-        self._is_home = True
+        self._is_home = False
+        self.url_edit.setText(BING_HOME)
+        self.view.setUrl(QUrl(BING_HOME))
+        self.status_label.setText("正在打开 Bing 首页 …")
 
     def navigate(self) -> None:
         if self.view is None:
             return
-        url = normalize_url_input(self.url_edit.text())
-        if not url:
-            toast(self, "请输入有效网址，例如 https://example.com", "warn")
+        target = bing_target(self.url_edit.text())
+        if not target:
+            toast(self, "请输入关键词或网址", "warn")
             return
         self._is_home = False
-        self.view.setUrl(QUrl(url))
-        self.status_label.setText(f"正在加载 {url} …")
+        self.url_edit.setText(target)
+        self.view.setUrl(QUrl(target))
+        if "bing.com/search" in target:
+            self.status_label.setText(f"Bing 搜索中：{self.url_edit.text()}")
+        else:
+            self.status_label.setText(f"正在加载 {target} …")
 
     def open_url(self, url: str) -> None:
         self.url_edit.setText(url)

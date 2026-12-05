@@ -168,7 +168,7 @@ class RulesPage(Page):
         root.setContentsMargins(28, 22, 28, 22)
         root.setSpacing(14)
 
-        header = PageHeader("网站规则库", "保存每个网站的解析方式，采集时自动套用")
+        header = PageHeader("网站规则管理", "保存每个网站的解析方式，采集时自动套用，遵循 robots.txt 与访问限制")
         self.btn_new = primary_button("新建规则", "plus")
         self.btn_new.clicked.connect(self.new_rule)
         self.btn_refresh = ghost_button("刷新", "refresh")

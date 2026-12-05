@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from ...config import Config
 from ...db import db
 from ...services.analysis import CATEGORIES, ImageAnalyzer, best_of, group_similar
+from ...services import semantic
 from ..theme import COLORS
 from ..widgets import Card, PageHeader, StatCard, ghost_button, primary_button, toast
 from .base import Page
@@ -62,6 +63,36 @@ class AnalyzeWorker(QThread):
         self.finished_all.emit(ok, failed)
 
 
+class QualityWorker(QThread):
+    progress = Signal(int, int)
+    log = Signal(str)
+    finished_all = Signal(int, int)
+
+    def run(self) -> None:
+        rows = db.list_unscored() if hasattr(db, "list_unscored") else []
+        unembedded = db.list_unembedded() if hasattr(db, "list_unembedded") else []
+        seen = {int(r["id"]) for r in rows}
+        rows = list(rows) + [r for r in unembedded if int(r["id"]) not in seen]
+        ok = failed = 0
+        total = len(rows)
+        for i, row in enumerate(rows, 1):
+            path = Path(row.get("path") or "")
+            try:
+                if not path.exists():
+                    raise FileNotFoundError(path.name or "文件不存在")
+                m = semantic.quality_metrics(path)
+                db.update_quality(int(row["id"]), m["score"], m["blur"], int(bool(m["is_hd"])))
+                emb = semantic.visual_embedding(path)
+                if emb:
+                    db.set_embedding(int(row["id"]), emb)
+                ok += 1
+            except Exception as exc:
+                failed += 1
+                self.log.emit(f"质量评分失败 #{row.get('id')}：{exc}")
+            self.progress.emit(i, total)
+        self.finished_all.emit(ok, failed)
+
+
 class AIPage(Page):
     request_navigate = Signal(int)
 
@@ -70,20 +101,25 @@ class AIPage(Page):
         self.config = config
         self._rows: List[Dict[str, Any]] = []
         self._worker: AnalyzeWorker | None = None
+        self._quality_worker: QualityWorker | None = None
         self._pix_cache: Dict[str, QPixmap] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 22, 28, 22)
         root.setSpacing(14)
 
-        header = PageHeader("智能图片识别", "自动分类、生成关键词与描述；AI 不可用时自动使用本地规则")
+        header = PageHeader("AI 图片中心", "自动分类、生成关键词与描述、质量评分与视觉向量检索；AI 不可用时自动使用本地规则")
         self.btn_classify = primary_button("识别未分类图片", "spark")
         self.btn_classify.clicked.connect(lambda: self.start_analyze(only_new=True))
         self.btn_all = ghost_button("全部重新识别", "refresh")
         self.btn_all.clicked.connect(lambda: self.start_analyze(only_new=False))
         self.btn_similar = ghost_button("相似图检测", "magnet")
         self.btn_similar.clicked.connect(self.detect_similar)
-        for b in (self.btn_classify, self.btn_all, self.btn_similar):
+        self.btn_quality = ghost_button("质量评分 / 向量索引", "chart")
+        self.btn_quality.clicked.connect(self.start_quality)
+        self.btn_text_search = ghost_button("文字搜图", "search")
+        self.btn_text_search.clicked.connect(lambda: self.request_navigate.emit(4))
+        for b in (self.btn_classify, self.btn_all, self.btn_similar, self.btn_quality, self.btn_text_search):
             header.add_action(b)
         root.addWidget(header)
 
@@ -239,6 +275,27 @@ class AIPage(Page):
         self.status.setText(f"识别完成：成功 {ok} 张，失败 {failed} 张")
         toast(self, f"识别完成：成功 {ok} 张" + (f"，失败 {failed} 张" if failed else ""),
               "success" if not failed else "warn")
+        self.reload()
+
+    def start_quality(self) -> None:
+        if self._quality_worker and self._quality_worker.isRunning():
+            toast(self, "质量评分正在运行", "warn")
+            return
+        self.progress.setVisible(True)
+        self.progress.setValue(0)
+        self.btn_quality.setEnabled(False)
+        self._quality_worker = QualityWorker(self)
+        self._quality_worker.progress.connect(self.on_progress)
+        self._quality_worker.log.connect(lambda msg: self.status.setText(msg))
+        self._quality_worker.finished_all.connect(self.on_quality_done)
+        self._quality_worker.start()
+        self.status.setText("正在计算清晰度、分辨率、质量分与视觉向量…")
+
+    def on_quality_done(self, ok: int, failed: int) -> None:
+        self.progress.setVisible(False)
+        self.btn_quality.setEnabled(True)
+        self.status.setText(f"质量评分完成：成功 {ok} 张，失败 {failed} 张")
+        toast(self, f"质量评分完成：{ok} 张已建立向量索引", "success" if not failed else "warn")
         self.reload()
 
     def detect_similar(self) -> None:

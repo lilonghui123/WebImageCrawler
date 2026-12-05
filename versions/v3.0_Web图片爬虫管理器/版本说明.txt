@@ -1,0 +1,54 @@
+Web 图片爬虫管理器 V3.0 旗舰版（Ultimate）
+
+版本：3.0.0
+构建：2026.12
+运行环境：Windows 10/11 x64
+技术栈：Python 3.13 + PySide6 6.12 + QtWebEngine + Playwright 1.65 + OpenCV 5.1 + SQLite
+
+一、V3.0 新增
+1. AI 网页结构识别：原图、缩略图、srcset、懒加载、背景图、og:image、格式分布、结构报告。
+2. AI 图片中心：本地分类、远程视觉模型（可选）、质量评分、模糊检测、112 维视觉向量、文字搜图、感知哈希相似分组。
+3. 高清采集：原图优先、缩略图自动回退、srcset 最大候选、仅下载高清模式、下载后真实尺寸与质量记录。
+4. 独立图片搜索中心：关键词/分类/格式/域名/标签/宽度/质量/高清组合筛选，相关度/质量/大小/最新排序，分页结果。
+5. 可视化拖拽工作流：九类节点、端口连线、参数编辑、保存/加载 JSON、真实采集下载归档、暂停/停止、日志与进度。
+6. 专业图片资源库：网格、瀑布流、表格三视图；瀑布流滚动加载更多；重复图片分组清理。
+7. 网络监控：真实请求数、活动连接、失败数、流量、最近请求事件。
+8. 十二页深色 UI + 五辅助页；10 卡首页仪表盘；数据统计 8 卡、30 日趋势、格式/分类环图、站点排行。
+9. 内置 Bing 浏览器：地址栏搜索/访问、渲染后 DOM 提图、提取后自动下载。
+10. 插件接口：plugins 目录自动加载，启动/任务/图片事件，异常隔离。
+11. 数据兼容：schema 3 自动迁移 V1/V2，回填采集时间、域名、高清标记；独立迁移工具默认先备份。
+12. V1/V2 全部原有功能保留：动态渲染、懒加载、无限滚动、分页、深度采集、代理、断点续传、AI 识别、批量处理、规则、自动化、统计、主题切换。
+
+二、安装
+安装版：双击 WebImageCrawler_Setup_v3.0.0.exe
+默认目录：D:\Web图片爬虫管理器（无 D 盘时使用用户目录）
+便携版：解压 WebImageCrawler_Portable_v3.0.0.zip，运行 WebImageCrawler\WebImageCrawler.exe
+源码：pip install -r requirements.txt；python -m playwright install chromium；python src\main.py
+
+三、文件校验（SHA256）
+WebImageCrawler_Setup_v3.0.0.exe
+704B86B82698264F21BA36F43754F543F8096EF441E4C6899C90F95DBFD2DA70
+
+WebImageCrawler_Portable_v3.0.0.zip
+B2EAB8E227BB0FE5C70A6ACEE4C22106A53550C5E43B069736F6F0ED9CD6628A
+
+四、数据位置
+配置：%APPDATA%\WebImageCrawler\config.json
+数据库：%APPDATA%\WebImageCrawler\crawler.db
+日志：%APPDATA%\WebImageCrawler\logs\app.log
+
+五、已知边界
+- 本地视觉向量为颜色/纹理级，物体级语义依赖 AI 关键词与文件名，未引入 CLIP/FAISS。
+- 高清判定：宽 >= 1920 或高 >= 1080；网页只提供缩略图时无法凭空还原原图。
+- 远程 AI 识别会把图片发送到用户自行配置的接口；不配置时仅本地识别。
+- 仅用于学习研究与有权使用的图片采集；不绕过验证码、登录或付费墙。
+
+六、目录
+exe\WebImageCrawler\        绿色版程序目录
+src\                        完整源码
+screenshots\                12 页主界面 + 瀑布流 + EXE 实机截图
+docs\使用说明.md            V3 使用说明
+docs\V3.0_测试报告.md       测试与打包验证报告
+installer\installer.iss     安装脚本
+tools\migrate_db.py         数据库迁移工具
+tests\                      V1/V2/V3 自动化测试

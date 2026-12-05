@@ -148,7 +148,7 @@ def main() -> int:
             window.switch_page(page)
             url = os.environ.get("WIC_SHOT_URL")
             delay = 600
-            if url and page in (2, 10):
+            if url and page in (12,):
                 window.browser.open_url(url)
                 delay = 6000
 

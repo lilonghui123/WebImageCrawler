@@ -1,11 +1,12 @@
 """网页采集页：多网址批量采集、深度/分页/筛选设置、实时解析结果。"""
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QScrollArea,
     QSpinBox,
@@ -47,6 +49,36 @@ from .base import Page
 FORMATS = [("JPG", "jpg"), ("PNG", "png"), ("WEBP", "webp"), ("GIF", "gif"), ("BMP", "bmp"), ("SVG", "svg")]
 
 
+class StructureWorker(QThread):
+    done = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, settings: Dict[str, Any], url: str, render: bool, parent=None) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.url = url
+        self.render = render
+
+    def run(self) -> None:
+        from ...crawler.fetcher import PageFetcher
+        from ...crawler.parser import analyze_structure
+
+        fetcher = PageFetcher(self.settings)
+        try:
+            html, final = fetcher.fetch_html(self.url, render=self.render)
+            report = analyze_structure(html, final).report()
+            report["final_url"] = final
+            report["html_bytes"] = len(html)
+            self.done.emit(json.dumps(report, ensure_ascii=False, indent=2))
+        except Exception as exc:
+            self.failed.emit(str(exc) or exc.__class__.__name__)
+        finally:
+            try:
+                fetcher.close()
+            except Exception:
+                pass
+
+
 class CrawlPage(Page):
     request_navigate = Signal(int)
     request_open_browser = Signal(str)
@@ -69,13 +101,16 @@ class CrawlPage(Page):
         left_lay.setContentsMargins(0, 0, 0, 0)
         left_lay.setSpacing(14)
 
-        header = PageHeader("网页采集", "静态 / 动态网页、懒加载、无限滚动、分页与多层链接")
+        header = PageHeader("智能网页采集", "静态 / 动态网页、懒加载、无限滚动、分页、多层链接与页面结构报告")
         btn_history = ghost_button("历史", "clock")
-        btn_history.clicked.connect(lambda: self.request_navigate.emit(12))
+        btn_history.clicked.connect(lambda: self.request_navigate.emit(15))
         btn_browser = ghost_button("浏览器", "browser")
         btn_browser.clicked.connect(self.open_in_browser)
         btn_rule = ghost_button("保存规则", "shield")
         btn_rule.clicked.connect(self.save_as_rule)
+        self.btn_structure = ghost_button("结构分析", "search")
+        self.btn_structure.clicked.connect(self.analyze_page)
+        header.add_action(self.btn_structure)
         header.add_action(btn_rule)
         header.add_action(btn_history)
         header.add_action(btn_browser)
@@ -414,6 +449,36 @@ class CrawlPage(Page):
         if idx >= 0:
             self.rule_combo.setCurrentIndex(idx)
         toast(self, f"规则「{name.strip()}」已保存，可在网站规则库中管理", "success")
+
+    def analyze_page(self) -> None:
+        raw = self.url_input.toPlainText().strip().splitlines()
+        if not raw or not raw[0].strip():
+            toast(self, "请先输入起始网址", "warn")
+            return
+        url = normalize_url_input(raw[0].strip())
+        if not url:
+            toast(self, "网址格式不正确", "warn")
+            return
+        self.btn_structure.setEnabled(False)
+        self.btn_structure.setText("分析中…")
+        self._structure_worker = StructureWorker(self.config.as_dict(), url, self.chk_js.isChecked(), self)
+        self._structure_worker.done.connect(self.on_structure_done)
+        self._structure_worker.failed.connect(self.on_structure_failed)
+        self._structure_worker.start()
+
+    def on_structure_done(self, report: str) -> None:
+        self.btn_structure.setEnabled(True)
+        self.btn_structure.setText("结构分析")
+        box = QMessageBox(self)
+        box.setWindowTitle("网页结构分析报告")
+        box.setText("页面结构识别完成，可据此选择渲染、懒加载、翻页与深度。")
+        box.setDetailedText(report)
+        box.exec()
+
+    def on_structure_failed(self, message: str) -> None:
+        self.btn_structure.setEnabled(True)
+        self.btn_structure.setText("结构分析")
+        toast(self, f"结构分析失败：{message}", "error")
 
     def start(self) -> None:
         raw_lines = [l.strip() for l in self.url_input.toPlainText().splitlines() if l.strip()]

@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：Web 图片爬虫管理器 V2.0（QtWebEngine + Playwright + OpenCV）。"""
+"""PyInstaller 打包配置：Web 图片爬虫管理器 V3.0（QtWebEngine + Playwright + OpenCV）。"""
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
@@ -37,6 +37,9 @@ binaries = list(pw_binaries)
 _browsers = BASE / "build_assets" / "browsers"
 if _browsers.is_dir():
     datas.append((str(_browsers), "browsers"))
+_plugins = BASE / "plugins"
+if _plugins.is_dir():
+    datas.append((str(_plugins), "plugins"))
 
 a = Analysis(
     [str(SRC / "main.py")],
