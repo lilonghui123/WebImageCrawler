@@ -2,6 +2,12 @@
 
 Windows 10/11 桌面端网页图片批量采集工具。Python + PySide6 深色界面，真实抓取、真实并发下载、真实去重，内置 QtWebEngine 浏览器，可直接提取 JS 渲染后的图片。
 
+> 安装包与便携版见 [Releases](https://github.com/lilonghui123/WebImageCrawler/releases)。
+
+![首页](screenshots/page_0.png)
+
+![内置浏览器](screenshots/page_2.png)
+
 ## 功能概览
 
 - **首页**：输入网址一键采集，实时进度、速度、日志与最近任务。
