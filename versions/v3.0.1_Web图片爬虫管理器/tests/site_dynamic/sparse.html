@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>稀疏静态页</title></head>
+<body>
+<img src="/site/images/photo1.jpg" alt="唯一静态图" width="800" height="600">
+<div id="box"></div>
+<script>
+  setTimeout(function () {
+    var box = document.getElementById('box');
+    ['photo2.png', 'photo3.webp', 'big.bmp'].forEach(function (name, i) {
+      var img = document.createElement('img');
+      img.src = '/site/images/' + name + '?auto=' + i;
+      img.alt = '自动渲染图 ' + i;
+      box.appendChild(img);
+    });
+  }, 600);
+</script>
+</body>
+</html>

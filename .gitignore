@@ -29,3 +29,6 @@ Thumbs.db
 
 # 打包用的 Chromium 内核（构建时从本机 Playwright 缓存复制）
 build_assets/
+
+# 版本目录中的测试输出
+versions/*/tests/out/

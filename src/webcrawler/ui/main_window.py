@@ -1,4 +1,4 @@
-"""主窗口：左侧 12 项 V3 专业导航 + 顶部状态栏 + 辅助页面（Bing 浏览器/批量下载/管理/历史/关于）。"""
+"""主窗口：左侧 12 项 V3 专业导航 + 独立 Bing 浏览器入口 + 顶部状态栏 + 辅助页面。"""
 from __future__ import annotations
 
 from typing import List, Optional
@@ -160,6 +160,25 @@ class MainWindow(QMainWindow):
             self.nav_buttons.append(btn)
         self.nav_buttons[0].setChecked(True)
 
+        # 独立浏览器入口：固定在左侧导航底部，避免藏在顶部工具栏
+        side_lay.addSpacing(6)
+        browser_divider = QFrame()
+        browser_divider.setFixedHeight(1)
+        browser_divider.setStyleSheet(f"background:{COLORS['border']}; margin:0 16px;")
+        side_lay.addWidget(browser_divider)
+        side_lay.addSpacing(6)
+        self.browser_nav = QToolButton()
+        self.browser_nav.setObjectName("NavBtn")
+        self.browser_nav.setText("  Bing 浏览器")
+        self.browser_nav.setCheckable(True)
+        self.browser_nav.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.browser_nav.setIcon(icons.dual_icon("browser", COLORS["text_sub"], COLORS["accent"], 19))
+        self.browser_nav.setIconSize(QSize(19, 19))
+        self.browser_nav.setCursor(Qt.PointingHandCursor)
+        self.browser_nav.setFixedHeight(39)
+        self.nav_group.addButton(self.browser_nav, PAGE_BROWSER)
+        side_lay.addWidget(self.browser_nav)
+
         side_lay.addStretch(1)
 
         # 底部运行状态摘要
@@ -235,9 +254,6 @@ class MainWindow(QMainWindow):
         btn_batch = IconButton("sheet", "批量下载")
         btn_batch.clicked.connect(lambda: self.switch_page(PAGE_BATCH))
         top_lay.addWidget(btn_batch)
-        btn_bing = IconButton("browser", "Bing 内置浏览器")
-        btn_bing.clicked.connect(lambda: self.switch_page(PAGE_BROWSER))
-        top_lay.addWidget(btn_bing)
         btn_settings = IconButton("gear", "系统设置")
         btn_settings.clicked.connect(lambda: self.switch_page(PAGE_SETTINGS))
         top_lay.addWidget(btn_settings)
@@ -335,10 +351,13 @@ class MainWindow(QMainWindow):
         self.config.set("last_page", index, auto_save=False)
         if index < len(self.nav_buttons):
             self.nav_buttons[index].setChecked(True)
+        elif index == PAGE_BROWSER:
+            self.browser_nav.setChecked(True)
         else:
             self.nav_group.setExclusive(False)
             for btn in self.nav_buttons:
                 btn.setChecked(False)
+            self.browser_nav.setChecked(False)
             self.nav_group.setExclusive(True)
         page = self.pages[index]
         if hasattr(page, "refresh_tasks") and index in (PAGE_LIBRARY, PAGE_MANAGE):

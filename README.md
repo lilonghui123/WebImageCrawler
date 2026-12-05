@@ -1,12 +1,12 @@
-# Web 图片爬虫管理器 V3.0 旗舰版
+# Web 图片爬虫管理器 V3.0.1 旗舰版
 
 Windows 10/11 桌面端网页图片采集与图片资产管理软件。基于 Python + PySide6 构建，集成 Playwright 动态渲染、QtWebEngine 内置 Bing 浏览器、OpenCV 视觉分析、SQLite 数据层与多线程下载队列。所有采集、识别、下载均为真实执行，界面中不存在演示用假按钮或模拟数据。
 
-> V3.0 在 V1/V2 的同一项目、同一数据库上升级，保留全部旧功能，并自动迁移旧数据（任务、图片、设置、规则、统计）。
+> V3.0.1 在 V1/V2 的同一项目、同一数据库上升级，保留全部旧功能，并自动迁移旧数据（任务、图片、设置、规则、统计）。
 
 ![首页仪表盘](screenshots/page_0.png)
 
-## 一、V3.0 核心功能
+## 一、V3.0.1 核心功能
 
 ### 1. AI 网页结构识别（高清图片识别）
 
@@ -63,6 +63,7 @@ Windows 10/11 桌面端网页图片采集与图片资产管理软件。基于 Py
 
 ### 7. 内置 Bing 浏览器
 
+- 入口位于**左侧导航底部的「Bing 浏览器」**，不占用顶部工具栏
 - QtWebEngine 内核，地址栏输入网址直接访问，输入关键词直接走 Bing 搜索
 - 保留 V2 的渲染后 DOM 提图：图片、懒加载、`srcset`、背景图、`og:image`
 - 提取后可创建下载任务，也可勾选「提取后自动下载」
@@ -103,11 +104,11 @@ Windows 10/11 桌面端网页图片采集与图片资产管理软件。基于 Py
 
 ### 安装版（推荐）
 
-双击 `WebImageCrawler_Setup_v3.0.0.exe`。默认安装到 `D:\Web图片爬虫管理器`（无 D 盘时安装到用户目录），自动创建开始菜单与桌面快捷方式，自带 Playwright Chromium 内核。
+双击 `WebImageCrawler_Setup_v3.0.1.exe`。默认安装到 `D:\Web图片爬虫管理器`（无 D 盘时安装到用户目录），自动创建开始菜单与桌面快捷方式，自带 Playwright Chromium 内核。
 
 ### 便携版
 
-解压 `WebImageCrawler_Portable_v3.0.0.zip`，双击 `WebImageCrawler.exe`，不写注册表。
+解压 `WebImageCrawler_Portable_v3.0.1.zip`，双击 `WebImageCrawler.exe`，不写注册表。
 
 ### 源码运行
 

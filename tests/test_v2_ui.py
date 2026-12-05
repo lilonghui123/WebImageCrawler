@@ -22,7 +22,9 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from webcrawler.config import Config  # noqa: E402
 from webcrawler.db import db  # noqa: E402
 from webcrawler.services.workflow import AutomationService, next_run_time  # noqa: E402
-from webcrawler.ui.main_window import MainWindow, NAV_ITEMS, PAGE_AI, PAGE_BATCH, PAGE_LIBRARY  # noqa: E402
+from webcrawler.ui.main_window import (  # noqa: E402
+    MainWindow, NAV_ITEMS, PAGE_AI, PAGE_BATCH, PAGE_BROWSER, PAGE_LIBRARY,
+)
 from webcrawler.ui.theme import COLORS, qss  # noqa: E402
 
 SITE = BASE / "tests" / "site"
@@ -69,6 +71,12 @@ def main() -> int:
 
     check("导航 12 项", len(NAV_ITEMS) == 12)
     check("页面 17 个", len(win.pages) == 17, str(len(win.pages)))
+    check("Bing 浏览器位于左侧栏", win.browser_nav.isCheckable() and win.browser_nav.text().strip() == "Bing 浏览器")
+    win.switch_page(PAGE_BROWSER)
+    app.processEvents()
+    check("Bing 浏览器可切换且左侧高亮", win.stack.currentIndex() == PAGE_BROWSER and win.browser_nav.isChecked())
+    win.switch_page(0)
+    app.processEvents()
     win.automation.stop()  # 测试中手动触发，避免定时干扰
 
     # ---------- 1. 批量下载 ----------

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>动态图库 · 懒加载与无限滚动</title>
+<style>
+  body { font-family: sans-serif; margin: 0; padding: 20px; background: #fafafa; min-height: 2200px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .grid img { width: 100%; height: 160px; object-fit: cover; background: #ddd; }
+  .ad { width: 300px; height: 60px; }
+</style>
+</head>
+<body>
+<h1>动态图库</h1>
+<div class="grid" id="grid">
+  <img src="/site/images/photo1.jpg" alt="静态图一" width="800" height="600">
+  <img src="/site/images/photo2.png" alt="静态图二" width="800" height="600">
+  <img data-src="/site/images/photo3.webp" alt="懒加载图三" width="800" height="600">
+  <img data-original="/site/images/big.bmp" alt="懒加载图四" width="800" height="600">
+  <img src="/site/images/banner_ad_300x60.jpg" class="ad" alt="广告横幅" width="300" height="60">
+</div>
+<div id="sentinel" style="height:10px"></div>
+<a rel="next" href="/site_dynamic/page2.html" style="display:block;margin-top:20px">下一页</a>
+<script>
+  // 模拟 JS 渲染后注入的图片
+  setTimeout(function () {
+    var grid = document.getElementById('grid');
+    ['photo1.jpg','photo2.png','tiny.png','vector.svg'].forEach(function (name, i) {
+      var img = document.createElement('img');
+      img.src = '/site/images/' + name + '?js=' + i;
+      img.alt = 'JS 注入图 ' + i;
+      grid.appendChild(img);
+    });
+  }, 800);
+
+  // 模拟无限滚动：滚动到底部时追加图片
+  var loaded = 0;
+  window.addEventListener('scroll', function () {
+    if (loaded >= 3) return;
+    if (window.innerHeight + window.scrollY >= document.body.scrollHeight - 80) {
+      loaded++;
+      var grid = document.getElementById('grid');
+      var img = document.createElement('img');
+      img.src = '/site/images/photo1.jpg?scroll=' + loaded;
+      img.alt = '滚动加载图 ' + loaded;
+      grid.appendChild(img);
+    }
+  });
+</script>
+</body>
+</html>

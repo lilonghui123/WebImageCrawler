@@ -1,0 +1,95 @@
+Web 图片爬虫管理器 V3.0.1（旗舰版补丁）
+========================================
+
+发布日期：2026-12-06
+版本号：3.0.1
+构建号：2026.12.1
+适用系统：Windows 10 / Windows 11（64 位）
+界面语言：简体中文
+
+一、本版更新
+------------
+1. 「Bing 浏览器」入口从顶部工具栏移动到左侧导航栏底部。
+   位置：左侧「系统设置」下方的分隔线之后，按钮名称为「Bing 浏览器」。
+2. 修复打开 Bing 浏览器后左侧导航停留在旧菜单、按钮无高亮的问题。
+   现在进入浏览器页时，「Bing 浏览器」按钮会保持蓝色选中状态。
+3. 顶部工具栏移除原来的浏览器窗口图标，只保留批量下载和系统设置，
+   减少顶部入口拥挤与误点。
+4. 主导航仍为 12 项，浏览器作为独立的底部工具入口，不改变原有页面
+   索引、页面跳转与「在浏览器中打开」逻辑。
+5. 版本资源、安装程序、README、使用说明同步升级到 V3.0.1。
+
+说明：内置浏览器使用 QtWebEngine（Chromium 内核）+ Bing 搜索，
+不是 Microsoft Edge，也不依赖 WebView2。
+
+二、交付文件
+------------
+WebImageCrawler_Setup_v3.0.1.exe   安装包（约 304 MB）
+WebImageCrawler_Portable_v3.0.1.zip 便携版（解压即用，约 455 MB）
+exe\WebImageCrawler\               打包后的程序目录
+src\                               完整源代码
+screenshots\                       V3.0.1 界面截图
+docs\                              使用说明、测试报告、升级计划
+installer\                         Inno Setup 安装脚本
+tests\                             自动化测试与截图脚本
+tools\                             图标、数据库迁移等工具
+assets\                            图标与版本资源
+build.spec                         PyInstaller 构建配置
+README.md                          项目说明
+requirements.txt                   Python 依赖
+
+三、安装与运行
+--------------
+安装版：
+  双击 WebImageCrawler_Setup_v3.0.1.exe，按提示完成安装。
+  默认安装目录：C:\Program Files\WebImageCrawler
+  配置文件：%APPDATA%\WebImageCrawler\config.json
+  数据库：%APPDATA%\WebImageCrawler\crawler.db
+
+便携版：
+  解压 WebImageCrawler_Portable_v3.0.1.zip，进入 WebImageCrawler 目录，
+  双击 WebImageCrawler.exe 运行，无需安装。
+
+从 V3.0.0 升级：
+  直接覆盖安装即可，配置、数据库和下载记录保留在同一用户目录。
+  数据库 schema 为 3，无需手动迁移。
+
+四、验证结果
+------------
+- 源码编译：COMPILE_OK
+- V3 功能回归：31 passed, 0 failed
+- V2 UI 集成：20/20 PASSED
+  （含“Bing 浏览器位于左侧栏”和“点击后高亮”断言）
+- V2 数据库 / 采集引擎 / 图像分析：全部 PASSED
+- EXE 文件版本 / 产品版本：3.0.1
+- EXE 渲染自检：RENDER_OK len=1989
+- 安装包静默安装：退出码 0
+- 安装后版本：3.0.1，渲染自检 RENDER_OK len=1989
+- 静默卸载：退出码 0
+- 便携包 CRC 校验：通过（3964 个条目）
+
+五、文件校验（SHA256）
+----------------------
+WebImageCrawler_Setup_v3.0.1.exe
+  大小：304,394,238 字节
+  SHA256：E4DA0916136790F31C952AAFBC12BF23FB61AC540C926FCF03361B283CC9375
+
+WebImageCrawler_Portable_v3.0.1.zip
+  大小：454,662,319 字节
+  SHA256：5045ACE06D5CEBEE4BC6223FFD25BCD548544D8C36758E09934E056D912FBB28
+
+六、旧版本保留
+--------------
+versions\v3.0_Web图片爬虫管理器\ 中的 V3.0.0 安装包、便携包、源码、
+截图和文档均原样保留；V1.0、V2.0 版本目录与 GitHub Release 同样保留，
+不会被本版覆盖。
+
+七、已知说明
+------------
+- 首次启动或首次打开 Bing 页面需要初始化 Chromium 内核，加载会比
+  后续打开略慢。
+- QtWebEngine 在自动化连续截图时偶发页面合成层空白，实际运行正常；
+  截图脚本支持 WIC_ONLY_PAGE 单独重截。
+- 浏览器仅用于访问用户有权访问的公开页面，请遵守目标网站条款与
+  robots.txt。
+
