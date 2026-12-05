@@ -135,41 +135,89 @@ class PageFetcher:
         from playwright.sync_api import sync_playwright  # 延迟导入，未安装则抛错
 
         self._pw = sync_playwright().start()
-        launch_args = {"headless": True}
+        launch_args = {"headless": True, "args": ["--disable-blink-features=AutomationControlled"]}
         proxy = (self.settings.get("proxy") or "").strip()
         if proxy:
-            launch_args["proxy"] = {"server": proxy}
+            if "://" in proxy:
+                # Playwright 只接受 server + 可选认证，拆出账号密码
+                from urllib.parse import urlsplit, unquote
+
+                parts = urlsplit(proxy)
+                server = f"{parts.scheme}://{parts.hostname}:{parts.port or 80}"
+                item = {"server": server}
+                if parts.username:
+                    item["username"] = unquote(parts.username)
+                    item["password"] = unquote(parts.password or "")
+                launch_args["proxy"] = item
+            else:
+                launch_args["proxy"] = {"server": proxy}
         self._browser = self._pw.chromium.launch(**launch_args)
         return self._browser
 
-    def _render(self, url: str) -> str:
+    def _render(self, url: str) -> Tuple[str, str]:
+        """真实浏览器渲染：等待网络空闲、逐屏滚动触发懒加载、可选无限滚动。"""
         browser = self._ensure_browser()
-        ctx_args: Dict[str, Any] = {"user_agent": self.user_agent}
+        ctx_args: Dict[str, Any] = {
+            "user_agent": self.user_agent or None,
+            "viewport": {"width": 1440, "height": 900},
+            "ignore_https_errors": True,
+        }
+        ctx_args = {k: v for k, v in ctx_args.items() if v is not None}
+        extra = {}
         if self.settings.get("cookie"):
-            ctx_args["extra_http_headers"] = {"Cookie": self.settings["cookie"]}
+            extra["Cookie"] = self.settings["cookie"]
+        if extra:
+            ctx_args["extra_http_headers"] = extra
         ctx = browser.new_context(**ctx_args)
         page = ctx.new_page()
-        page.goto(url, timeout=self.timeout * 1000, wait_until="networkidle")
-        # 滚动以触发懒加载
-        for _ in range(5):
-            page.mouse.wheel(0, 2000)
+        try:
+            page.goto(url, timeout=self.timeout * 1000, wait_until="domcontentloaded")
+            try:
+                page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:
+                pass
+            page.wait_for_timeout(int(self.settings.get("render_wait") or 1200))
+            rounds = max(0, int(self.settings.get("lazy_scroll") or 6))
+            for _ in range(rounds):
+                page.mouse.wheel(0, 2400)
+                page.wait_for_timeout(350)
+            if self.settings.get("infinite_scroll"):
+                last = 0
+                stable = 0
+                max_rounds = max(1, int(self.settings.get("infinite_rounds") or 12))
+                for _ in range(max_rounds):
+                    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                    page.mouse.wheel(0, 4000)
+                    page.wait_for_timeout(750)
+                    height = page.evaluate("document.body.scrollHeight")
+                    if height == last:
+                        stable += 1
+                        if stable >= 2:
+                            break
+                    else:
+                        stable = 0
+                    last = height
             page.wait_for_timeout(400)
-        html = page.content()
-        ctx.close()
-        return html
+            return page.content(), page.url
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
 
     # ---------- HTML ----------
-    def fetch_html(self, url: str) -> Tuple[str, str]:
-        """返回 (html, final_url)。失败抛出异常。"""
+    def fetch_html(self, url: str, render: Optional[bool] = None) -> Tuple[str, str]:
+        """返回 (html, final_url)。render 为 None 时按配置决定是否用浏览器渲染。"""
         if self.robots is not None and not self.robots.allowed(url):
             raise RobotsDenied(url)
 
-        if self.settings.get("render_js"):
+        use_render = self.settings.get("render_js", False) if render is None else render
+        if use_render:
             try:
                 self.limiter.acquire()
-                html = self._render(url)
+                html, final_url = self._render(url)
                 self.page_count += 1
-                return html, url
+                return html, final_url
             except ImportError:
                 raise RuntimeError(
                     "动态渲染需要 Playwright：请执行 pip install playwright 与 playwright install chromium"

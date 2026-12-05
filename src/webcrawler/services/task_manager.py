@@ -28,6 +28,7 @@ class TaskManager(QObject):
         self.workers: Dict[int, TaskWorker] = {}
         self.single_workers: List[SingleDownloadWorker] = []
         self._last_progress: Dict[int, Dict[str, Any]] = {}
+        self._queue: List[tuple] = []
 
     # ---------- 创建 ----------
     def default_name(self, url: str) -> str:
@@ -72,6 +73,16 @@ class TaskManager(QObject):
         task = db.get_task(task_id)
         if not task:
             return False
+        # 任务队列：超过并行上限时排队，前一个结束后自动启动
+        limit = max(1, int(self.config.get("max_parallel_tasks") or 2))
+        if not any(t == task_id for t, _ in self._queue) and self.running_count() >= limit:
+            self._queue.append((task_id, mode, only_ids))
+            db.update_task(task_id, status="queued")
+            self.task_state.emit(task_id, "queued")
+            self.log.emit(task_id, "info", f"当前已有 {self.running_count()} 个任务运行，已加入队列等待")
+            self.tasks_changed.emit()
+            return True
+        self._queue = [(t, m, o) for (t, m, o) in self._queue if t != task_id]
         settings = dict(self.config.as_dict())
         settings.update(task.get("options") or {})
         worker = TaskWorker(
@@ -99,10 +110,29 @@ class TaskManager(QObject):
 
     def _on_finished(self, task_id: int, summary: Dict[str, Any]) -> None:
         self.finished.emit(task_id, summary)
+        self.workers.pop(task_id, None)
         self.tasks_changed.emit()
-        worker = self.workers.get(task_id)
-        if worker and worker.isRunning():
-            worker.wait(1000)
+        self._start_next_queued()
+
+    def _start_next_queued(self) -> None:
+        limit = max(1, int(self.config.get("max_parallel_tasks") or 2))
+        while self._queue and self.running_count() < limit:
+            task_id, mode, only_ids = self._queue.pop(0)
+            self.log.emit(task_id, "info", "队列轮到该任务，开始执行")
+            self.start(task_id, mode=mode, only_ids=only_ids)
+
+    def recover_unfinished(self) -> int:
+        """启动时调用：把上次异常退出遗留的进行中任务标记为已停止，可手动继续。"""
+        count = 0
+        for task in db.list_tasks(1000):
+            if task.get("status") in ("crawling", "downloading", "running", "queued"):
+                db.update_task(task["id"], status="stopped", speed=0)
+                count += 1
+        self._queue.clear()
+        return count
+
+    def queued_count(self) -> int:
+        return len(self._queue)
 
     def pause(self, task_id: int) -> None:
         worker = self.workers.get(task_id)
@@ -122,6 +152,7 @@ class TaskManager(QObject):
             self.start(task_id, mode="download")
 
     def stop(self, task_id: int) -> None:
+        self._queue = [(t, m, o) for (t, m, o) in self._queue if t != task_id]
         worker = self.workers.get(task_id)
         if worker and worker.isRunning():
             worker.stop()

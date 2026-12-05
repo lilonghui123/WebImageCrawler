@@ -147,7 +147,7 @@ class TasksPage(Page):
             prog.setFixedHeight(8)
             prog.setTextVisible(False)
             prog.setStyleSheet(
-                f"QProgressBar{{background:#0c1119;border:none;border-radius:4px;}}"
+                f"QProgressBar{{background:{COLORS['progress_bg']};border:none;border-radius:4px;}}"
                 f"QProgressBar::chunk{{background:{COLORS['accent']};border-radius:4px;}}"
             )
             prog_wrap = QWidget()

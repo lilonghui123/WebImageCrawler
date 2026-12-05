@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from webcrawler.config import Config  # noqa: E402
 from webcrawler.db import db  # noqa: E402
-from webcrawler.ui.main_window import PAGE_BROWSER, PAGE_BROWSE, MainWindow  # noqa: E402
+from webcrawler.ui.main_window import PAGE_BROWSER, PAGE_LIBRARY, MainWindow  # noqa: E402
 from webcrawler.ui.theme import COLORS, qss  # noqa: E402
 
 SITE = BASE / "tests" / "site"
@@ -92,8 +92,8 @@ def main() -> int:
     assert all(r["url"].startswith("http") for r in rows)
 
     # 4) 截图
-    win.switch_page(PAGE_BROWSE)
-    win.browse.set_task(task_id)
+    win.switch_page(PAGE_LIBRARY)
+    win.library.reload()
     for _ in range(30):
         app.processEvents()
         time.sleep(0.02)
@@ -130,3 +130,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

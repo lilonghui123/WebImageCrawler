@@ -66,6 +66,14 @@ DEFAULTS: Dict[str, Any] = {
     "proxy": "",
     "cookie": "",
     "render_js": False,                 # 动态渲染（需 Playwright）
+    "render_wait": 1200,                # 渲染后额外等待（毫秒）
+    "lazy_scroll": 6,                   # 懒加载滚动次数
+    "infinite_scroll": False,           # 无限滚动页面持续滚动
+    "infinite_rounds": 12,              # 无限滚动最大轮数
+    "speed_limit": 0,                   # KB/s，0 表示不限速
+    "max_parallel_tasks": 2,            # 同时运行的任务数上限
+    "verify_integrity": True,           # 下载后校验图片完整性
+    "perceptual_dedupe": False,         # 感知哈希去重（相似图）
     "max_pages": 30,                    # 单任务最多抓取页面数
     "pagination": True,                 # 自动翻页
     "max_pages_pagination": 10,
@@ -75,13 +83,26 @@ DEFAULTS: Dict[str, Any] = {
     "min_height": 0,
     "min_size_kb": 0,
     "filter_duplicate": True,
+    "exclude_ads": True,                # 过滤广告 / 横幅 / 极小图片
     "keyword": "",
+    # AI 识别
+    "ai_enabled": False,                # 是否启用远程 AI；关闭时使用本地规则
+    "ai_api_base": "",                  # OpenAI 兼容接口，如 https://api.openai.com/v1
+    "ai_api_key": "",
+    "ai_model": "gpt-4o-mini",
+    "ai_timeout": 25,
+    "ai_auto": False,                   # 下载完成后自动识别
+    "similar_threshold": 6,             # 感知哈希汉明距离阈值
+    # 更新
+    "update_repo": "lilonghui123/WebImageCrawler",
+    "update_check": True,
     # 界面
-    "theme": "dark",
+    "theme": "system",                  # system / dark / light
     "accent": "#4f8cff",
     "window_geometry": "",
     "last_page": 0,
     "check_update": True,
+    "_theme_migrated": False,
 }
 
 
@@ -107,6 +128,11 @@ class Config:
                                 self._data[k] = v
                 except Exception:
                     pass
+            if not self._data.get("_theme_migrated"):
+                # 旧版本固定深色，升级后默认改为跟随系统；用户显式选择后不再覆盖
+                self._data["theme"] = "system"
+                self._data["_theme_migrated"] = True
+                self.save()
 
     def save(self) -> None:
         with self._lock:

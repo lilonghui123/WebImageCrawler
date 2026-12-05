@@ -13,6 +13,8 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from .config import DB_PATH
 
+SCHEMA_VERSION = 2
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,7 +70,75 @@ CREATE TABLE IF NOT EXISTS history (
     started_at  TEXT DEFAULT '',
     finished_at TEXT DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS site_rules (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    domain      TEXT DEFAULT '',
+    config      TEXT DEFAULT '{}',
+    use_count   INTEGER DEFAULT 0,
+    created_at  TEXT DEFAULT '',
+    updated_at  TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS workflows (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    config      TEXT DEFAULT '{}',
+    schedule    TEXT DEFAULT 'manual',
+    enabled     INTEGER DEFAULT 1,
+    last_run    TEXT DEFAULT '',
+    next_run    TEXT DEFAULT '',
+    created_at  TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS daily_stats (
+    day         TEXT PRIMARY KEY,
+    pages       INTEGER DEFAULT 0,
+    found       INTEGER DEFAULT 0,
+    downloaded  INTEGER DEFAULT 0,
+    failed      INTEGER DEFAULT 0,
+    bytes       INTEGER DEFAULT 0,
+    tasks       INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS tags (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT UNIQUE NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS image_tags (
+    image_id    INTEGER NOT NULL,
+    tag_id      INTEGER NOT NULL,
+    PRIMARY KEY (image_id, tag_id)
+);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+    key         TEXT PRIMARY KEY,
+    value       TEXT DEFAULT ''
+);
 """
+
+# V2 追加列：老库通过 ALTER TABLE 平滑升级
+MIGRATION_COLUMNS = {
+    "tasks": {
+        "kind": "TEXT DEFAULT 'crawl'",
+        "rule_id": "INTEGER DEFAULT 0",
+        "workflow_id": "INTEGER DEFAULT 0",
+        "error": "TEXT DEFAULT ''",
+    },
+    "images": {
+        "phash": "TEXT DEFAULT ''",
+        "ai_category": "TEXT DEFAULT ''",
+        "ai_keywords": "TEXT DEFAULT ''",
+        "ai_desc": "TEXT DEFAULT ''",
+        "ai_score": "REAL DEFAULT 0",
+        "favorite": "INTEGER DEFAULT 0",
+        "tags": "TEXT DEFAULT ''",
+        "quality": "TEXT DEFAULT ''",
+        "finished_at": "TEXT DEFAULT ''",
+    },
+}
 
 
 def now_str() -> str:
@@ -86,7 +156,59 @@ class Database:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(SCHEMA)
+            self._migrate()
             self._conn.commit()
+
+    # ---------------- 迁移 ----------------
+    def _columns(self, table: str) -> set:
+        rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        return {r["name"] for r in rows}
+
+    def _migrate(self) -> None:
+        """把 V1 库补齐到 V2：新增列、统计回填、记录版本号。"""
+        for table, cols in MIGRATION_COLUMNS.items():
+            existing = self._columns(table)
+            for name, decl in cols.items():
+                if name not in existing:
+                    try:
+                        self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+                    except sqlite3.OperationalError:
+                        pass
+        self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        # 一次性把历史数据汇总到 daily_stats，之后的增量由任务线程写入
+        row = self._conn.execute(
+            "SELECT value FROM app_meta WHERE key='stats_backfill_v2'"
+        ).fetchone()
+        if row is None:
+            self._backfill_daily()
+            self._conn.execute(
+                "INSERT OR REPLACE INTO app_meta(key,value) VALUES('stats_backfill_v2','1')"
+            )
+
+    def _backfill_daily(self) -> None:
+        try:
+            self._conn.execute(
+                "INSERT INTO daily_stats(day,pages) "
+                "SELECT substr(created_at,1,10), SUM(pages) FROM tasks "
+                "WHERE created_at<>'' GROUP BY substr(created_at,1,10) "
+                "ON CONFLICT(day) DO UPDATE SET pages=daily_stats.pages+excluded.pages"
+            )
+            self._conn.execute(
+                "INSERT INTO daily_stats(day,found) "
+                "SELECT substr(created_at,1,10), COUNT(*) FROM images "
+                "WHERE created_at<>'' GROUP BY substr(created_at,1,10) "
+                "ON CONFLICT(day) DO UPDATE SET found=daily_stats.found+excluded.found"
+            )
+            self._conn.execute(
+                "INSERT INTO daily_stats(day,downloaded,bytes) "
+                "SELECT substr(COALESCE(NULLIF(finished_at,''),created_at),1,10), COUNT(*), SUM(size) "
+                "FROM images WHERE status='done' GROUP BY 1 "
+                "ON CONFLICT(day) DO UPDATE SET "
+                "downloaded=daily_stats.downloaded+excluded.downloaded,"
+                "bytes=daily_stats.bytes+excluded.bytes"
+            )
+        except sqlite3.Error:
+            pass
 
     # ---------------- 通用 ----------------
     def _exec(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
@@ -327,6 +449,299 @@ class Database:
 
     def clear_history(self) -> None:
         self._exec("DELETE FROM history")
+
+    # ---------------- V2 统计 ----------------
+    def bump_daily(
+        self,
+        pages: int = 0,
+        found: int = 0,
+        downloaded: int = 0,
+        failed: int = 0,
+        nbytes: int = 0,
+        tasks: int = 0,
+        day: Optional[str] = None,
+    ) -> None:
+        if not any((pages, found, downloaded, failed, nbytes, tasks)):
+            return
+        day = day or time.strftime("%Y-%m-%d")
+        self._exec(
+            "INSERT INTO daily_stats(day,pages,found,downloaded,failed,bytes,tasks)"
+            " VALUES(?,?,?,?,?,?,?) ON CONFLICT(day) DO UPDATE SET"
+            " pages=pages+excluded.pages, found=found+excluded.found,"
+            " downloaded=downloaded+excluded.downloaded, failed=failed+excluded.failed,"
+            " bytes=bytes+excluded.bytes, tasks=tasks+excluded.tasks",
+            (day, pages, found, downloaded, failed, nbytes, tasks),
+        )
+
+    def daily_stats(self, days: int = 14) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT * FROM daily_stats ORDER BY day DESC LIMIT ?", (days,)
+        )
+        return [dict(r) for r in reversed(rows)]
+
+    def today(self) -> Dict[str, int]:
+        rows = self._query("SELECT * FROM daily_stats WHERE day=?", (time.strftime("%Y-%m-%d"),))
+        if rows:
+            d = dict(rows[0])
+            return {k: int(d.get(k) or 0) for k in ("pages", "found", "downloaded", "failed", "bytes", "tasks")}
+        return {"pages": 0, "found": 0, "downloaded": 0, "failed": 0, "bytes": 0, "tasks": 0}
+
+    def totals(self) -> Dict[str, int]:
+        row = self._query(
+            "SELECT (SELECT COALESCE(SUM(pages),0) FROM tasks) pages,"
+            " (SELECT COUNT(*) FROM images) found,"
+            " (SELECT COUNT(*) FROM images WHERE status='done') downloaded,"
+            " (SELECT COALESCE(SUM(size),0) FROM images WHERE status='done') bytes,"
+            " (SELECT COUNT(*) FROM tasks) tasks"
+        )
+        d = dict(row[0]) if row else {}
+        return {k: int(d.get(k) or 0) for k in ("pages", "found", "downloaded", "bytes", "tasks")}
+
+    def format_counts(self) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT lower(fmt) fmt, COUNT(*) c FROM images WHERE status='done'"
+            " AND fmt<>'' GROUP BY lower(fmt) ORDER BY c DESC"
+        )
+        return [dict(r) for r in rows]
+
+    def category_counts(self) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT COALESCE(NULLIF(ai_category,''),'未分类') cat, COUNT(*) c FROM images"
+            " GROUP BY cat ORDER BY c DESC"
+        )
+        return [dict(r) for r in rows]
+
+    def success_rate(self) -> Dict[str, float]:
+        row = self._query(
+            "SELECT SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) ok,"
+            " SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) bad FROM images"
+        )
+        d = dict(row[0]) if row else {}
+        ok, bad = int(d.get("ok") or 0), int(d.get("bad") or 0)
+        total = ok + bad
+        return {"ok": ok, "failed": bad, "rate": (ok / total * 100.0) if total else 0.0}
+
+    def set_meta(self, key: str, value: str) -> None:
+        self._exec("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)", (key, value))
+
+    def get_meta(self, key: str, default: str = "") -> str:
+        rows = self._query("SELECT value FROM app_meta WHERE key=?", (key,))
+        return rows[0]["value"] if rows else default
+
+    # ---------------- V2 图片扩展 ----------------
+    def update_image_ai(
+        self,
+        image_id: int,
+        category: str = "",
+        keywords: str = "",
+        desc: str = "",
+        score: float = 0.0,
+        phash: str = "",
+    ) -> None:
+        fields: Dict[str, Any] = {
+            "ai_category": category,
+            "ai_keywords": keywords,
+            "ai_desc": desc,
+            "ai_score": float(score or 0),
+        }
+        if phash:
+            fields["phash"] = phash
+        self.update_image(image_id, **fields)
+
+    def set_phash(self, image_id: int, phash: str) -> None:
+        self._exec("UPDATE images SET phash=? WHERE id=?", (phash, image_id))
+
+    def list_unhashed(self, limit: int = 2000) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT * FROM images WHERE status='done' AND path<>'' AND (phash IS NULL OR phash='')"
+            " ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(r) for r in rows]
+
+    def list_unclassified(self, limit: int = 2000) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT * FROM images WHERE status='done' AND path<>'' AND (ai_category IS NULL OR ai_category='')"
+            " ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(r) for r in rows]
+
+    def list_hashed(self, limit: int = 5000) -> List[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT id,path,phash,size,width,height,task_id FROM images"
+            " WHERE status='done' AND phash<>'' ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(r) for r in rows]
+
+    def set_favorite(self, ids: List[int], value: bool = True) -> None:
+        if not ids:
+            return
+        marks = ",".join("?" for _ in ids)
+        self._exec(f"UPDATE images SET favorite=? WHERE id IN ({marks})", [1 if value else 0, *ids])
+
+    def set_tags(self, ids: List[int], tags: str) -> None:
+        if not ids:
+            return
+        marks = ",".join("?" for _ in ids)
+        self._exec(f"UPDATE images SET tags=? WHERE id IN ({marks})", [tags, *ids])
+        for tag in [t.strip() for t in tags.split(",") if t.strip()]:
+            self._exec("INSERT OR IGNORE INTO tags(name) VALUES(?)", (tag,))
+            row = self._query("SELECT id FROM tags WHERE name=?", (tag,))
+            if row:
+                tid = row[0]["id"]
+                for i in ids:
+                    self._exec(
+                        "INSERT OR IGNORE INTO image_tags(image_id,tag_id) VALUES(?,?)", (i, tid)
+                    )
+
+    def list_tags(self) -> List[str]:
+        return [r["name"] for r in self._query("SELECT name FROM tags ORDER BY name")]
+
+    def list_images_ext(
+        self,
+        task_id: Optional[int] = None,
+        status: Optional[str] = None,
+        fmt: Optional[str] = None,
+        category: str = "",
+        favorite: Optional[bool] = None,
+        tag: str = "",
+        keyword: str = "",
+        order: str = "id DESC",
+        limit: int = 100000,
+    ) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM images WHERE 1=1"
+        params: List[Any] = []
+        if task_id is not None:
+            sql += " AND task_id=?"
+            params.append(task_id)
+        if status:
+            sql += " AND status=?"
+            params.append(status)
+        if fmt:
+            sql += " AND lower(fmt)=?"
+            params.append(fmt.lower())
+        if category:
+            sql += " AND ai_category=?"
+            params.append(category)
+        if favorite is not None:
+            sql += " AND favorite=?"
+            params.append(1 if favorite else 0)
+        if tag:
+            sql += " AND (','||tags||',') LIKE ?"
+            params.append(f"%,{tag},%")
+        if keyword:
+            sql += " AND (url LIKE ? OR filename LIKE ? OR ai_keywords LIKE ? OR ai_desc LIKE ?)"
+            params += [f"%{keyword}%"] * 4
+        sql += f" ORDER BY {order} LIMIT ?"
+        params.append(limit)
+        return [dict(r) for r in self._query(sql, params)]
+
+    # ---------------- V2 站点规则 ----------------
+    def add_rule(self, name: str, domain: str, config: Dict[str, Any]) -> int:
+        ts = now_str()
+        cur = self._exec(
+            "INSERT INTO site_rules(name,domain,config,created_at,updated_at) VALUES(?,?,?,?,?)",
+            (name, domain, json.dumps(config, ensure_ascii=False), ts, ts),
+        )
+        return int(cur.lastrowid)
+
+    def update_rule(self, rule_id: int, **fields: Any) -> None:
+        if not fields:
+            return
+        if "config" in fields and not isinstance(fields["config"], str):
+            fields["config"] = json.dumps(fields["config"], ensure_ascii=False)
+        fields["updated_at"] = now_str()
+        keys = ", ".join(f"{k}=?" for k in fields)
+        self._exec(f"UPDATE site_rules SET {keys} WHERE id=?", [*fields.values(), rule_id])
+
+    def delete_rule(self, rule_id: int) -> None:
+        self._exec("DELETE FROM site_rules WHERE id=?", (rule_id,))
+
+    def list_rules(self) -> List[Dict[str, Any]]:
+        rows = self._query("SELECT * FROM site_rules ORDER BY id DESC")
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["config"] = json.loads(d.get("config") or "{}")
+            except Exception:
+                d["config"] = {}
+            out.append(d)
+        return out
+
+    def get_rule(self, rule_id: int) -> Optional[Dict[str, Any]]:
+        rows = self._query("SELECT * FROM site_rules WHERE id=?", (rule_id,))
+        if not rows:
+            return None
+        d = dict(rows[0])
+        try:
+            d["config"] = json.loads(d.get("config") or "{}")
+        except Exception:
+            d["config"] = {}
+        return d
+
+    def match_rule(self, url: str) -> Optional[Dict[str, Any]]:
+        host = url.split("//", 1)[-1].split("/", 1)[0].lower().lstrip("www.")
+        for rule in self.list_rules():
+            domain = (rule.get("domain") or "").lower().lstrip("www.")
+            if domain and (host == domain or host.endswith("." + domain)):
+                return rule
+        return None
+
+    def touch_rule(self, rule_id: int) -> None:
+        self._exec("UPDATE site_rules SET use_count=use_count+1 WHERE id=?", (rule_id,))
+
+    # ---------------- V2 自动化 ----------------
+    def add_workflow(self, name: str, config: Dict[str, Any], schedule: str = "manual") -> int:
+        cur = self._exec(
+            "INSERT INTO workflows(name,config,schedule,enabled,created_at) VALUES(?,?,?,1,?)",
+            (name, json.dumps(config, ensure_ascii=False), schedule, now_str()),
+        )
+        return int(cur.lastrowid)
+
+    def update_workflow(self, wf_id: int, **fields: Any) -> None:
+        if not fields:
+            return
+        if "config" in fields and not isinstance(fields["config"], str):
+            fields["config"] = json.dumps(fields["config"], ensure_ascii=False)
+        keys = ", ".join(f"{k}=?" for k in fields)
+        self._exec(f"UPDATE workflows SET {keys} WHERE id=?", [*fields.values(), wf_id])
+
+    def delete_workflow(self, wf_id: int) -> None:
+        self._exec("DELETE FROM workflows WHERE id=?", (wf_id,))
+
+    def list_workflows(self) -> List[Dict[str, Any]]:
+        rows = self._query("SELECT * FROM workflows ORDER BY id DESC")
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["config"] = json.loads(d.get("config") or "{}")
+            except Exception:
+                d["config"] = {}
+            out.append(d)
+        return out
+
+    def get_workflow(self, wf_id: int) -> Optional[Dict[str, Any]]:
+        for wf in self.list_workflows():
+            if wf["id"] == wf_id:
+                return wf
+        return None
+
+    # ---------------- V2 备份 ----------------
+    def backup_to(self, dest: Path) -> Path:
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            self._conn.commit()
+            target = sqlite3.connect(str(dest))
+            try:
+                self._conn.backup(target)
+            finally:
+                target.close()
+        return dest
 
 
 db = Database()

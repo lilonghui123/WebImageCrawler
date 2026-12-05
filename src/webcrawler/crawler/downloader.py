@@ -19,6 +19,27 @@ INVALID_CHARS = re.compile(r'[\\/:*?"<>|\r\n\t]+')
 CHUNK = 64 * 1024
 
 
+class SpeedLimiter:
+    """全局下载限速（KB/s），所有线程共享一个令牌桶。"""
+
+    def __init__(self, kb_per_sec: float) -> None:
+        self.rate = max(0.0, float(kb_per_sec or 0)) * 1024
+        self._lock = threading.Lock()
+        self._next = time.monotonic()
+
+    def consume(self, nbytes: int) -> None:
+        if self.rate <= 0 or nbytes <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            if self._next < now:
+                self._next = now
+            self._next += nbytes / self.rate
+            wait = self._next - now
+        if wait > 0:
+            time.sleep(min(wait, 2.0))
+
+
 def safe_filename(name: str, default: str = "image") -> str:
     name = (name or "").strip()
     name = urllib.parse.unquote(name)
@@ -137,6 +158,11 @@ class DownloadEngine:
         self._reserved: set = set()
         self._hashes: Dict[str, str] = {}
         self._dedupe = bool(settings.get("filter_duplicate", True))
+        self.limiter_speed = SpeedLimiter(settings.get("speed_limit") or 0)
+        self.verify_integrity = bool(settings.get("verify_integrity", True))
+        self.perceptual = bool(settings.get("perceptual_dedupe", False))
+        self.similar_threshold = int(settings.get("similar_threshold") or 6)
+        self._phashes: List[tuple] = []
 
     # ---------- 会话 ----------
     def _session(self) -> requests.Session:
@@ -248,6 +274,7 @@ class DownloadEngine:
                         hasher.update(chunk)
                         written += len(chunk)
                         result["bytes"] = written
+                        self.limiter_speed.consume(len(chunk))
                         self.on_bytes(len(chunk))
                 if tmp_path.stat().st_size <= 0:
                     raise IOError("下载内容为空")
@@ -275,6 +302,17 @@ class DownloadEngine:
         if probes is None:
             tmp_path.unlink(missing_ok=True)
             return {**result, "status": "failed", "error": "不是有效的图片文件"}
+        if self.verify_integrity and probes["fmt"] != "svg":
+            try:
+                from PIL import Image
+
+                with Image.open(io.BytesIO(data)) as im:
+                    im.verify()
+                with Image.open(io.BytesIO(data)) as im:
+                    im.load()  # 完整解码，能发现截断的 JPEG/PNG
+            except Exception as exc:
+                tmp_path.unlink(missing_ok=True)
+                return {**result, "status": "failed", "error": f"图片损坏或不完整：{str(exc)[:120]}"}
         fmt = (probes["fmt"] or "").lower()
         result.update({"width": probes["width"], "height": probes["height"], "fmt": fmt})
         result.setdefault("sha1", hashlib.sha1(data).hexdigest())
@@ -307,6 +345,28 @@ class DownloadEngine:
                     return {**result, "status": "skipped", "error": "重复图片（同批次）"}
                 self._hashes[sha] = ""
 
+        # 感知哈希去重：内容不同但画面高度相似的图片只保留先到的一张
+        phash = ""
+        if self.perceptual and fmt != "svg":
+            try:
+                from ..services.analysis import dhash as _dhash, hamming as _hamming
+
+                phash = _dhash(tmp_path)
+                if phash:
+                    with self._lock:
+                        for old_hash, old_path in self._phashes:
+                            if _hamming(phash, old_hash) <= self.similar_threshold:
+                                tmp_path.unlink(missing_ok=True)
+                                return {
+                                    **result,
+                                    "status": "skipped",
+                                    "error": f"相似图片（汉明距离≤{self.similar_threshold}）",
+                                    "path": old_path,
+                                }
+                        self._phashes.append((phash, ""))
+            except Exception:
+                pass
+
         ext = "jpg" if fmt in ("jpeg", "jpg") else (fmt or "jpg")
         stem = Path(base_name).stem
         name = safe_filename(f"{stem}.{ext}", f"image_{result['id']}.{ext}")
@@ -326,6 +386,13 @@ class DownloadEngine:
             self._reserved.discard(str(dest).lower())
             if sha:
                 self._hashes[sha] = str(dest)
+            if phash:
+                for idx, (old_hash, old_path) in enumerate(self._phashes):
+                    if old_hash == phash and not old_path:
+                        self._phashes[idx] = (phash, str(dest))
+                        break
+                else:
+                    self._phashes.append((phash, str(dest)))
         return {
             **result,
             "status": "done",

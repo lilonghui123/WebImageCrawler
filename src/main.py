@@ -11,15 +11,21 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+# 打包后使用随程序分发的 Chromium 内核，避免用户额外安装 Playwright 浏览器
+if getattr(sys, "frozen", False):
+    _runtime = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    _browsers = _runtime / "browsers"
+    if _browsers.is_dir():
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(_browsers))
+
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QIcon, QPalette  # noqa: E402
+from PySide6.QtGui import QFont, QIcon  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from webcrawler import APP_NAME, APP_VERSION  # noqa: E402
 from webcrawler.config import LOG_DIR, config  # noqa: E402
-from webcrawler.ui import icons  # noqa: E402
+from webcrawler.ui import icons, theme  # noqa: E402
 from webcrawler.ui.main_window import MainWindow  # noqa: E402
-from webcrawler.ui.theme import COLORS, qss  # noqa: E402
 
 
 def setup_logging() -> None:
@@ -51,9 +57,36 @@ def excepthook(exc_type, exc_value, exc_tb) -> None:
         pass
 
 
+def apply_theme(app: QApplication) -> str:
+    """按配置解析主题并应用到整个应用，返回实际生效的主题名。"""
+    mode = str(config.get("theme") or "system")
+    name = theme.set_theme(theme.resolve(mode))
+    app.setPalette(theme.build_palette())
+    app.setStyleSheet(theme.qss())
+    logging.info("主题已应用：%s（配置：%s）", name, mode)
+    return name
+
+
 def main() -> int:
     setup_logging()
     sys.excepthook = excepthook
+
+    # 打包验证：--render-test URL 用内置 Chromium 真实渲染并打印长度
+    if "--render-test" in sys.argv:
+        from webcrawler.crawler.fetcher import PageFetcher
+
+        target = sys.argv[sys.argv.index("--render-test") + 1]
+        fetcher = PageFetcher({"render_js": True, "timeout": 30, "robots": False})
+        try:
+            html, _final = fetcher.fetch_html(target, render=True)
+            message = f"RENDER_OK len={len(html)}"
+        except Exception as exc:
+            message = f"RENDER_FAIL {exc}"
+        finally:
+            fetcher.close()
+        Path("render_test.txt").write_text(message, encoding="utf-8")
+        print(message)
+        return 0 if message.startswith("RENDER_OK") else 2
 
     if sys.platform.startswith("win"):
         try:
@@ -76,26 +109,32 @@ def main() -> int:
     font = QFont("Microsoft YaHei UI", 10)
     app.setFont(font)
 
-    palette = QPalette()
-    palette.setColor(QPalette.Window, QColor(COLORS["bg"]))
-    palette.setColor(QPalette.WindowText, QColor(COLORS["text"]))
-    palette.setColor(QPalette.Base, QColor(COLORS["bg_alt"]))
-    palette.setColor(QPalette.AlternateBase, QColor(COLORS["card_soft"]))
-    palette.setColor(QPalette.Text, QColor(COLORS["text"]))
-    palette.setColor(QPalette.Button, QColor(COLORS["card"]))
-    palette.setColor(QPalette.ButtonText, QColor(COLORS["text"]))
-    palette.setColor(QPalette.Highlight, QColor(COLORS["accent"]))
-    palette.setColor(QPalette.HighlightedText, QColor("#ffffff"))
-    palette.setColor(QPalette.ToolTipBase, QColor(COLORS["card"]))
-    palette.setColor(QPalette.ToolTipText, QColor(COLORS["text"]))
-    palette.setColor(QPalette.PlaceholderText, QColor(COLORS["text_dim"]))
-    app.setPalette(palette)
-
-    app.setStyleSheet(qss(config.get("accent") or COLORS["accent"]))
+    palette_applied = apply_theme(app)
+    logging.info("启动主题：%s", palette_applied)
 
     window = MainWindow(config)
     window.show()
     logging.info("%s V%s 启动完成", APP_NAME, APP_VERSION)
+
+    # ---------- 主题即时切换 ----------
+    def on_theme_request() -> None:
+        nonlocal window
+        apply_theme(app)
+        window = window.rebuild_for_theme()
+        window.theme_change_requested.connect(on_theme_request)
+        logging.info("主题已切换为：%s", theme.current_name())
+
+    def on_system_scheme_changed(*_args) -> None:
+        if str(config.get("theme") or "system").lower() != "system":
+            return
+        if theme.system_theme() != theme.current_name():
+            on_theme_request()
+
+    window.theme_change_requested.connect(on_theme_request)
+    try:
+        app.styleHints().colorSchemeChanged.connect(on_system_scheme_changed)
+    except Exception as exc:  # 旧版 Qt 无此信号时仅保留手动切换
+        logging.warning("无法监听系统配色变化：%s", exc)
 
     # 自检截图（仅由环境变量触发，正常使用不生效）
     shot = os.environ.get("WIC_SHOT")
@@ -103,22 +142,34 @@ def main() -> int:
         from PySide6.QtCore import QTimer
 
         page = int(os.environ.get("WIC_SHOT_PAGE", "0") or 0)
+        shot2 = os.environ.get("WIC_SHOT_THEME")
 
         def _capture() -> None:
             window.switch_page(page)
             url = os.environ.get("WIC_SHOT_URL")
             delay = 600
-            if url and page == 2:
+            if url and page in (2, 10):
                 window.browser.open_url(url)
                 delay = 6000
-            QTimer.singleShot(
-                delay,
-                lambda: (
-                    window.grab().save(shot),
-                    logging.info("自检截图已保存：%s", shot),
-                    app.quit(),
-                ),
-            )
+
+            def _save_first() -> None:
+                window.grab().save(shot)
+                logging.info("自检截图已保存：%s", shot)
+                if not shot2:
+                    app.quit()
+                    return
+                # 触发一次真实的主题切换，验证运行时重建路径
+                config.set("theme", shot2)
+                window.theme_change_requested.emit()
+
+                def _save_second() -> None:
+                    window.grab().save(shot)
+                    logging.info("主题切换后截图已保存：%s（%s）", shot, theme.current_name())
+                    app.quit()
+
+                QTimer.singleShot(900, _save_second)
+
+            QTimer.singleShot(delay, _save_first)
 
         QTimer.singleShot(1500, _capture)
 

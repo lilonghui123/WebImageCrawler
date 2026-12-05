@@ -1,11 +1,10 @@
-"""主窗口：左侧导航 + 顶部状态栏 + 八个功能页面。"""
+"""主窗口：左侧 10 项专业导航 + 顶部状态栏 + 辅助页面（浏览器/批量管理/历史/关于）。"""
 from __future__ import annotations
 
-import time
-from typing import List
+from typing import List, Optional
 
 from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCloseEvent, QIcon
+from PySide6.QtGui import QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -23,52 +22,72 @@ from .. import APP_NAME, APP_VERSION
 from ..config import Config
 from ..db import db
 from ..services.task_manager import TaskManager
+from ..services.workflow import AutomationService
 from . import icons
 from .pages.about import AboutPage
+from .pages.ai import AIPage
+from .pages.automation import AutomationPage
+from .pages.batch import BatchDownloadPage
 from .pages.browser import BrowserPage
 from .pages.browse import BrowsePage
 from .pages.crawl import CrawlPage
 from .pages.history import HistoryPage
 from .pages.home import HomePage
+from .pages.library import LibraryPage
 from .pages.manage import ManagePage
+from .pages.network import NetworkPage
+from .pages.rules import RulesPage
 from .pages.settings import SettingsPage
 from .pages.tasks import TasksPage
-from .theme import COLORS
+from .theme import COLORS, current_name as current_theme, resolve as resolve_theme
 from .utils import human_speed
 from .widgets import IconButton, toast
 
-PAGE_HOME = 0
+PAGE_DASHBOARD = 0
 PAGE_CRAWL = 1
-PAGE_BROWSER = 2
-PAGE_BROWSE = 3
-PAGE_TASKS = 4
-PAGE_MANAGE = 5
-PAGE_HISTORY = 6
-PAGE_SETTINGS = 7
-PAGE_ABOUT = 8
+PAGE_AI = 2
+PAGE_LIBRARY = 3
+PAGE_BATCH = 4
+PAGE_TASKS = 5
+PAGE_RULES = 6
+PAGE_AUTOMATION = 7
+PAGE_NETWORK = 8
+PAGE_SETTINGS = 9
+PAGE_BROWSER = 10
+PAGE_MANAGE = 11
+PAGE_HISTORY = 12
+PAGE_ABOUT = 13
 
 NAV_ITEMS = [
-    ("首页", "home"),
+    ("数据总览", "home"),
     ("网页采集", "globe"),
-    ("内置浏览器", "browser"),
-    ("图片浏览", "grid"),
+    ("智能图片识别", "spark"),
+    ("图片资源库", "grid"),
+    ("批量下载", "sheet"),
     ("下载任务", "download"),
-    ("图片管理", "folder"),
-    ("历史记录", "clock"),
-    ("爬虫设置", "gear"),
-    ("关于软件", "info"),
+    ("网站规则库", "magnet"),
+    ("自动化任务", "clock"),
+    ("网络代理", "shield"),
+    ("系统设置", "gear"),
 ]
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, config: Config) -> None:
+    theme_change_requested = Signal()
+
+    def __init__(self, config: Config, manager: Optional[TaskManager] = None) -> None:
         super().__init__()
         self.config = config
-        self.manager = TaskManager(config, self)
+        if manager is not None:
+            manager.setParent(self)
+            self.manager = manager
+        else:
+            self.manager = TaskManager(config, self)
+        self._silent_close = False
         self.setWindowTitle(f"{APP_NAME}  V{APP_VERSION}")
         self.setWindowIcon(QIcon(icons.app_logo(128)))
         self.setMinimumSize(1180, 760)
-        self.resize(1400, 900)
+        self.resize(1440, 900)
 
         root = QWidget()
         root.setObjectName("Root")
@@ -80,14 +99,14 @@ class MainWindow(QMainWindow):
         # ================= 侧边栏 =================
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(214)
+        sidebar.setFixedWidth(218)
         side_lay = QVBoxLayout(sidebar)
-        side_lay.setContentsMargins(0, 20, 0, 14)
+        side_lay.setContentsMargins(0, 18, 0, 12)
         side_lay.setSpacing(0)
 
         brand = QWidget()
         brand_lay = QHBoxLayout(brand)
-        brand_lay.setContentsMargins(18, 0, 14, 16)
+        brand_lay.setContentsMargins(18, 0, 14, 14)
         brand_lay.setSpacing(10)
         logo = QLabel()
         logo.setPixmap(icons.app_logo(38))
@@ -97,7 +116,7 @@ class MainWindow(QMainWindow):
         brand_text.setSpacing(0)
         name = QLabel("图片爬虫管理器")
         name.setObjectName("BrandName")
-        sub = QLabel(f"V{APP_VERSION} · 专业版")
+        sub = QLabel(f"V{APP_VERSION} · 专业增强版")
         sub.setObjectName("BrandSub")
         brand_text.addWidget(name)
         brand_text.addWidget(sub)
@@ -108,7 +127,7 @@ class MainWindow(QMainWindow):
         divider.setFixedHeight(1)
         divider.setStyleSheet(f"background:{COLORS['border']}; margin:0 16px;")
         side_lay.addWidget(divider)
-        side_lay.addSpacing(10)
+        side_lay.addSpacing(8)
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
@@ -122,8 +141,7 @@ class MainWindow(QMainWindow):
             btn.setIcon(icons.dual_icon(ic, COLORS["text_sub"], COLORS["accent"], 19))
             btn.setIconSize(QSize(19, 19))
             btn.setCursor(Qt.PointingHandCursor)
-            btn.setFixedHeight(40)
-            btn.setSizePolicy(btn.sizePolicy().horizontalPolicy(), btn.sizePolicy().verticalPolicy())
+            btn.setFixedHeight(39)
             self.nav_group.addButton(btn, i)
             side_lay.addWidget(btn)
             self.nav_buttons.append(btn)
@@ -143,13 +161,13 @@ class MainWindow(QMainWindow):
         self.side_status_title = QLabel("当前无运行任务")
         self.side_status_title.setStyleSheet("font-size:12px; font-weight:600;")
         ss_lay.addWidget(self.side_status_title)
-        self.side_status_sub = QLabel("在首页输入网址开始采集")
+        self.side_status_sub = QLabel("在数据总览输入网址开始采集")
         self.side_status_sub.setObjectName("Dim")
         self.side_status_sub.setWordWrap(True)
         ss_lay.addWidget(self.side_status_sub)
         wrap = QWidget()
         wrap_lay = QHBoxLayout(wrap)
-        wrap_lay.setContentsMargins(12, 0, 12, 10)
+        wrap_lay.setContentsMargins(12, 0, 12, 8)
         wrap_lay.addWidget(self.side_status)
         side_lay.addWidget(wrap)
         lay.addWidget(sidebar)
@@ -162,7 +180,7 @@ class MainWindow(QMainWindow):
 
         topbar = QFrame()
         topbar.setObjectName("TopBar")
-        topbar.setFixedHeight(60)
+        topbar.setFixedHeight(58)
         top_lay = QHBoxLayout(topbar)
         top_lay.setContentsMargins(24, 0, 20, 0)
         top_lay.setSpacing(12)
@@ -201,7 +219,7 @@ class MainWindow(QMainWindow):
             f"padding:0 10px; color:{COLORS['cyan']}; font-size:12px;"
         )
         top_lay.addWidget(self.speed_chip)
-        btn_settings = IconButton("gear", "爬虫设置")
+        btn_settings = IconButton("gear", "系统设置")
         btn_settings.clicked.connect(lambda: self.switch_page(PAGE_SETTINGS))
         top_lay.addWidget(btn_settings)
         right_lay.addWidget(topbar)
@@ -214,15 +232,24 @@ class MainWindow(QMainWindow):
         # ================= 页面 =================
         self.home = HomePage(config, self.manager)
         self.crawl = CrawlPage(config, self.manager)
-        self.browser = BrowserPage(config, self.manager)
-        self.browse = BrowsePage(config, self.manager)
+        self.ai_page = AIPage(config, self.manager)
+        self.library = LibraryPage(config, self.manager)
+        self.batch = BatchDownloadPage(config, self.manager)
         self.tasks = TasksPage(config, self.manager)
+        self.rules = RulesPage(config, self.manager)
+        self.automation = AutomationService(config, self.manager, self)
+        self.automation_page = AutomationPage(config, self.manager, self.automation)
+        self.network = NetworkPage(config, self.manager)
+        self.settings = SettingsPage(config, self.manager)
+        self.browser = BrowserPage(config, self.manager)
         self.manage = ManagePage(config, self.manager)
         self.history = HistoryPage(config, self.manager)
-        self.settings = SettingsPage(config, self.manager)
         self.about = AboutPage(config, self.manager)
-        self.pages = [self.home, self.crawl, self.browser, self.browse, self.tasks,
-                      self.manage, self.history, self.settings, self.about]
+        self.pages = [
+            self.home, self.crawl, self.ai_page, self.library, self.batch, self.tasks,
+            self.rules, self.automation_page, self.network, self.settings,
+            self.browser, self.manage, self.history, self.about,
+        ]
         for page in self.pages:
             self.stack.addWidget(page)
 
@@ -232,7 +259,9 @@ class MainWindow(QMainWindow):
         self.crawl.request_navigate.connect(self.switch_page)
         self.crawl.request_open_browser.connect(self.open_in_browser)
         self.browser.extract_done.connect(self.on_extracted)
-        self.browse.request_navigate.connect(self.switch_page)
+        self.library.request_navigate.connect(self.switch_page)
+        self.ai_page.request_navigate.connect(self.switch_page)
+        self.batch.request_navigate.connect(self.switch_page)
         self.tasks.request_navigate.connect(self.switch_page)
         self.history.request_navigate.connect(self.switch_page)
         self.history.request_crawl_url.connect(self.fill_url)
@@ -248,6 +277,13 @@ class MainWindow(QMainWindow):
         self._timer.timeout.connect(self.refresh_status)
         self._timer.start(1000)
 
+        # 恢复未完成任务 + 启动自动化调度
+        try:
+            self.manager.recover_unfinished()
+        except Exception:
+            pass
+        self.automation.start()
+
         # 恢复窗口状态
         geo = self.config.get("window_geometry") or ""
         if geo:
@@ -261,17 +297,25 @@ class MainWindow(QMainWindow):
 
     # ---------- 页面 ----------
     def switch_page(self, index: int) -> None:
-        if 0 <= index < len(self.pages):
-            self.stack.setCurrentIndex(index)
+        if not (0 <= index < len(self.pages)):
+            return
+        self.stack.setCurrentIndex(index)
+        self.config.set("last_page", index, auto_save=False)
+        if index < len(self.nav_buttons):
             self.nav_buttons[index].setChecked(True)
-            self.config.set("last_page", index, auto_save=False)
-            page = self.pages[index]
-            if hasattr(page, "refresh_tasks") and index in (PAGE_BROWSE, PAGE_MANAGE):
-                page.refresh_tasks()
+        else:
+            self.nav_group.setExclusive(False)
+            for btn in self.nav_buttons:
+                btn.setChecked(False)
+            self.nav_group.setExclusive(True)
+        page = self.pages[index]
+        if hasattr(page, "refresh_tasks") and index in (PAGE_LIBRARY, PAGE_MANAGE):
+            page.refresh_tasks()
 
     def fill_url(self, url: str) -> None:
         self.home.url_edit.setText(url)
         self.home.url_edit.setFocus()
+        self.switch_page(PAGE_DASHBOARD)
 
     def open_in_browser(self, url: str) -> None:
         self.switch_page(PAGE_BROWSER)
@@ -281,23 +325,51 @@ class MainWindow(QMainWindow):
         if auto:
             self.manager.start(task_id, mode="download")
             toast(self, f"已加入下载队列：{count} 张图片", "info")
-        self.switch_page(PAGE_BROWSE)
-        self.browse.set_task(task_id)
+        self.switch_page(PAGE_LIBRARY)
+        self.library.reload()
         if not auto:
             toast(self, f"已提取 {count} 张图片，勾选后可批量下载", "success")
 
     def apply_settings(self) -> None:
         self.home.dir_edit.setText(str(self.config.download_dir))
         self.home.conc_spin.setValue(int(self.config.get("max_concurrent") or 8))
+        mode = str(self.config.get("theme") or "system")
+        if resolve_theme(mode) != current_theme():
+            self.theme_change_requested.emit()
+            return
         toast(self, "设置已应用", "success")
+
+    def rebuild_for_theme(self) -> "MainWindow":
+        """主题变化时重建窗口：保留任务管理器与所在页面，避免中断下载。"""
+        index = self.stack.currentIndex()
+        geometry = self.geometry()
+        manager = self.manager
+        try:
+            self.automation.stop()
+            self.automation.shutdown()
+        except Exception:
+            pass
+        manager.setParent(None)
+        self._silent_close = True
+        self.hide()
+        self.close()
+        self.deleteLater()
+
+        window = MainWindow(self.config, manager=manager)
+        window.setGeometry(geometry)
+        window.show()
+        if 0 <= index < len(window.pages):
+            window.switch_page(index)
+        return window
 
     # ---------- 状态 ----------
     def refresh_status(self) -> None:
         running = self.manager.running_count()
         snap = self.manager.active_progress()
+        queued = self.manager.queued_count() if hasattr(self.manager, "queued_count") else 0
         if running:
             self.dot.setStyleSheet(f"color:{COLORS['accent']}; font-size:11px;")
-            self.state_label.setText(f"运行中 · {running} 个任务")
+            self.state_label.setText(f"运行中 · {running} 个任务" + (f" · 排队 {queued}" if queued else ""))
             self.state_label.setStyleSheet(f"color:{COLORS['accent']}; font-size:12px;")
             self.side_status_title.setText(f"正在运行 {running} 个任务")
             self.side_status_sub.setText(
@@ -306,7 +378,7 @@ class MainWindow(QMainWindow):
             )
         else:
             self.dot.setStyleSheet(f"color:{COLORS['success']}; font-size:11px;")
-            self.state_label.setText("就绪")
+            self.state_label.setText("就绪" + (f" · 排队 {queued}" if queued else ""))
             self.state_label.setStyleSheet(f"color:{COLORS['text_sub']}; font-size:12px;")
             self.side_status_title.setText("当前无运行任务")
             stats = db.stats()
@@ -316,23 +388,29 @@ class MainWindow(QMainWindow):
         self.speed_chip.setText(human_speed(snap.get("speed", 0)) if running else "0 KB/s")
 
     def _on_log(self, task_id: int, level: str, message: str) -> None:
-        if level == "error":
-            # 错误在页面日志中展示，顶部仅提示
-            pass
+        pass
 
     # ---------- 关闭 ----------
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        if self._silent_close:
+            event.accept()
+            return
         running = self.manager.running_count()
         if running:
             box = QMessageBox(self)
             box.setWindowTitle("退出软件")
             box.setText(f"还有 {running} 个任务正在运行，确定退出吗？")
-            box.setInformativeText("退出后未完成的下载会保留为「待下载」，下次可继续。")
+            box.setInformativeText("退出后未完成的下载会保留为「待下载」，下次启动可继续。")
             box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
             box.setDefaultButton(QMessageBox.No)
             if box.exec() != QMessageBox.Yes:
                 event.ignore()
                 return
+        try:
+            self.automation.stop()
+            self.automation.shutdown()
+        except Exception:
+            pass
         try:
             self.config.set("window_geometry", bytes(self.saveGeometry().toBase64()).decode(), auto_save=False)
             self.config.save()

@@ -87,21 +87,21 @@ def main() -> int:
     win.grab().save(str(OUT / "live_home.png"))
 
     win.switch_page(3)
-    win.browse.set_task(win.home.current_task_id)
+    win.library.reload()
     for i in range(60):
         app.processEvents()
         time.sleep(0.05)
     win.grab().save(str(OUT / "live_browse.png"))
 
-    win.switch_page(4)
+    win.switch_page(11)
     app.processEvents()
     win.grab().save(str(OUT / "live_tasks.png"))
 
-    win.switch_page(5)
+    win.switch_page(11)
     app.processEvents()
     win.grab().save(str(OUT / "live_manage.png"))
 
-    win.switch_page(6)
+    win.switch_page(12)
     app.processEvents()
     win.grab().save(str(OUT / "live_history.png"))
 
@@ -129,5 +129,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
 

@@ -26,3 +26,6 @@ tests/site/**/*.tmp
 *.log.err
 .DS_Store
 Thumbs.db
+
+# 打包用的 Chromium 内核（构建时从本机 Playwright 缓存复制）
+build_assets/

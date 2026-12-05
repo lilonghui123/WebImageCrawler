@@ -14,14 +14,18 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from ...config import DEFAULTS, Config, app_root, data_dir, default_download_dir
+from ... import APP_VERSION
+from ...config import DEFAULTS, LOG_DIR, Config, app_root, data_dir, default_download_dir
+from ...db import db
 from ...services.task_manager import TaskManager
+from ...services.updater import check_update as fetch_update
 from ..theme import COLORS
 from ..utils import open_path
 from ..widgets import Card, PageHeader, danger_button, ghost_button, primary_button, toast
@@ -38,7 +42,7 @@ class SettingsPage(ScrollPage):
         self.config = config
         self.manager = manager
 
-        header = PageHeader("爬虫设置", "所有设置即时生效，将应用于之后创建的任务")
+        header = PageHeader("系统设置", "所有设置即时生效，将应用于之后创建的任务")
         self.btn_reset = danger_button("恢复默认", "refresh")
         self.btn_reset.clicked.connect(self.reset_defaults)
         self.btn_save = primary_button("保存设置", "check")
@@ -46,6 +50,24 @@ class SettingsPage(ScrollPage):
         header.add_action(self.btn_reset)
         header.add_action(self.btn_save)
         self.add(header)
+
+        # ---------- 外观 ----------
+        look = Card("外观", "界面主题，可跟随 Windows 深色 / 浅色模式自动切换")
+        look_row = QHBoxLayout()
+        look_row.setSpacing(12)
+        look_row.addWidget(QLabel("主题模式"))
+        self.theme_combo = QComboBox()
+        for text, key in [("跟随系统", "system"), ("深色", "dark"), ("浅色", "light")]:
+            self.theme_combo.addItem(text, key)
+        idx_theme = self.theme_combo.findData(self.config.get("theme") or "system")
+        self.theme_combo.setCurrentIndex(max(idx_theme, 0))
+        self.theme_combo.setFixedWidth(160)
+        look_row.addWidget(self.theme_combo)
+        look_hint = QLabel("选择「跟随系统」后，切换 Windows 主题会立即同步")
+        look_hint.setObjectName("Dim")
+        look_row.addWidget(look_hint, 1)
+        look.body.addLayout(look_row)
+        self.add(look)
 
         # ---------- 下载 ----------
         dl = Card("下载与保存", "图片保存位置与文件组织方式")
@@ -120,6 +142,77 @@ class SettingsPage(ScrollPage):
         grid.addWidget(self.chk_rename, 5, 1, 1, 3)
         dl.body.addLayout(grid)
         self.add(dl)
+
+        # ---------- 下载性能 ----------
+        perf = Card("下载性能", "线程、限速、完整性与感知去重")
+        pgrid = QGridLayout()
+        pgrid.setHorizontalSpacing(12)
+        pgrid.setVerticalSpacing(10)
+        pgrid.addWidget(QLabel("限速"), 0, 0)
+        self.speed_spin = QSpinBox()
+        self.speed_spin.setRange(0, 102400)
+        self.speed_spin.setSuffix(" KB/s")
+        self.speed_spin.setSpecialValueText("不限速")
+        self.speed_spin.setValue(int(self.config.get("speed_limit") or 0))
+        pgrid.addWidget(self.speed_spin, 0, 1)
+        pgrid.addWidget(QLabel("并行任务上限"), 0, 2)
+        self.parallel_spin = QSpinBox()
+        self.parallel_spin.setRange(1, 8)
+        self.parallel_spin.setValue(int(self.config.get("max_parallel_tasks") or 2))
+        self.parallel_spin.setToolTip("超出上限的任务会自动排队，完成一个后自动开始下一个")
+        pgrid.addWidget(self.parallel_spin, 0, 3)
+        pgrid.addWidget(QLabel("相似阈值"), 1, 0)
+        self.sim_spin = QSpinBox()
+        self.sim_spin.setRange(0, 20)
+        self.sim_spin.setValue(int(self.config.get("similar_threshold") or 6))
+        self.sim_spin.setToolTip("汉明距离越小越严格，6 适合大多数图片")
+        pgrid.addWidget(self.sim_spin, 1, 1)
+        self.chk_integrity = QCheckBox("下载后校验图片完整性（识别截断/损坏文件）")
+        self.chk_integrity.setChecked(bool(self.config.get("verify_integrity", True)))
+        self.chk_perceptual = QCheckBox("下载时感知去重（相似图片只保留一张）")
+        self.chk_perceptual.setChecked(bool(self.config.get("perceptual_dedupe")))
+        self.chk_ads = QCheckBox("过滤广告 / 横幅 / 极小装饰图")
+        self.chk_ads.setChecked(bool(self.config.get("exclude_ads", True)))
+        pgrid.addWidget(self.chk_integrity, 2, 1, 1, 3)
+        pgrid.addWidget(self.chk_perceptual, 3, 1, 1, 3)
+        pgrid.addWidget(self.chk_ads, 4, 1, 1, 3)
+        perf.body.addLayout(pgrid)
+        self.add(perf)
+
+        # ---------- AI 识别 ----------
+        ai = Card("AI 图片识别", "OpenAI 兼容接口；不可用时自动使用本地规则，不会中断任务")
+        agrid = QGridLayout()
+        agrid.setHorizontalSpacing(12)
+        agrid.setVerticalSpacing(10)
+        self.chk_ai = QCheckBox("启用远程 AI 识别")
+        self.chk_ai.setChecked(bool(self.config.get("ai_enabled")))
+        agrid.addWidget(self.chk_ai, 0, 1, 1, 3)
+        agrid.addWidget(QLabel("接口地址"), 1, 0)
+        self.ai_base = QLineEdit(str(self.config.get("ai_api_base") or ""))
+        self.ai_base.setPlaceholderText("https://api.openai.com/v1（兼容 /chat/completions）")
+        agrid.addWidget(self.ai_base, 1, 1, 1, 3)
+        agrid.addWidget(QLabel("API Key"), 2, 0)
+        self.ai_key = QLineEdit(str(self.config.get("ai_api_key") or ""))
+        self.ai_key.setEchoMode(QLineEdit.Password)
+        self.ai_key.setPlaceholderText("sk-…（仅保存在本机配置文件）")
+        agrid.addWidget(self.ai_key, 2, 1, 1, 3)
+        agrid.addWidget(QLabel("视觉模型"), 3, 0)
+        self.ai_model = QLineEdit(str(self.config.get("ai_model") or "gpt-4o-mini"))
+        agrid.addWidget(self.ai_model, 3, 1)
+        agrid.addWidget(QLabel("超时"), 3, 2)
+        self.ai_timeout = QSpinBox()
+        self.ai_timeout.setRange(5, 180)
+        self.ai_timeout.setSuffix(" 秒")
+        self.ai_timeout.setValue(int(self.config.get("ai_timeout") or 25))
+        agrid.addWidget(self.ai_timeout, 3, 3)
+        self.chk_ai_auto = QCheckBox("下载完成后自动识别新图片")
+        self.chk_ai_auto.setChecked(bool(self.config.get("ai_auto")))
+        agrid.addWidget(self.chk_ai_auto, 4, 1, 1, 3)
+        hint = QLabel("提示：启用后图片会以 Base64 发送到您填写的接口；请确认符合该服务的隐私与使用条款")
+        hint.setObjectName("Dim")
+        agrid.addWidget(hint, 5, 1, 1, 3)
+        ai.body.addLayout(agrid)
+        self.add(ai)
 
         # ---------- 网络 ----------
         net = Card("网络与访问", "遵循目标站点的访问规则")
@@ -198,6 +291,26 @@ class SettingsPage(ScrollPage):
         filt.body.addLayout(fgrid)
         self.add(filt)
 
+        # ---------- 维护 ----------
+        maintain = Card("数据维护", "数据库备份、运行日志与版本更新")
+        mrow = QHBoxLayout()
+        mrow.setSpacing(8)
+        btn_backup = ghost_button("备份数据库", "sheet")
+        btn_backup.clicked.connect(self.backup_db)
+        btn_logs = ghost_button("打开日志目录", "folder")
+        btn_logs.clicked.connect(lambda: open_path(LOG_DIR))
+        self.btn_update = ghost_button("检查更新", "refresh")
+        self.btn_update.clicked.connect(self.check_update)
+        mrow.addWidget(btn_backup)
+        mrow.addWidget(btn_logs)
+        mrow.addWidget(self.btn_update)
+        mrow.addStretch(1)
+        maintain.body.addLayout(mrow)
+        self.update_label = QLabel(f"当前版本 V{APP_VERSION} · 更新仓库 {self.config.get('update_repo') or '未配置'}")
+        self.update_label.setObjectName("Dim")
+        maintain.body.addWidget(self.update_label)
+        self.add(maintain)
+
         # ---------- 关于配置 ----------
         info = Card("配置文件", "修改会立即写入本地配置文件")
         row = QHBoxLayout()
@@ -226,6 +339,43 @@ class SettingsPage(ScrollPage):
         if folder:
             self.dir_edit.setText(folder)
 
+    # ---------- 维护 ----------
+    def backup_db(self) -> None:
+        default = str(Path(data_dir()) / f"crawler_backup_{__import__('time').strftime('%Y%m%d_%H%M%S')}.db")
+        path, _ = QFileDialog.getSaveFileName(self, "备份数据库", default, "SQLite 数据库 (*.db)")
+        if not path:
+            return
+        try:
+            db.backup_to(Path(path))
+            toast(self, f"数据库已备份到 {path}", "success")
+        except Exception as exc:
+            toast(self, f"备份失败：{exc}", "error")
+
+    def check_update(self) -> None:
+        self.btn_update.setEnabled(False)
+        self.update_label.setText("正在检查更新…")
+        try:
+            result = fetch_update(str(self.config.get("update_repo") or ""), APP_VERSION)
+        finally:
+            self.btn_update.setEnabled(True)
+        if not result.get("ok"):
+            self.update_label.setText(f"检查失败：{result.get('error') or '未知错误'}")
+            toast(self, "检查更新失败，请检查网络", "warn")
+            return
+        if result.get("has_update"):
+            self.update_label.setText(
+                f"发现新版本 V{result['latest']}（当前 V{APP_VERSION}）：{result['url']}"
+            )
+            box = QMessageBox(self)
+            box.setWindowTitle("发现新版本")
+            box.setText(f"最新版本 V{result['latest']}，当前版本 V{APP_VERSION}")
+            box.setInformativeText((result.get("notes") or "")[:800])
+            box.setStandardButtons(QMessageBox.Ok)
+            box.exec()
+        else:
+            self.update_label.setText(f"已是最新版本 V{APP_VERSION}")
+            toast(self, "当前已是最新版本", "success")
+
     def collect(self) -> Dict[str, Any]:
         formats = [k for k, cb in self.fmt_boxes.items() if cb.isChecked()]
         if "jpg" in formats:
@@ -241,6 +391,7 @@ class SettingsPage(ScrollPage):
             "max_pages": self.max_pages_spin.value(),
             "max_pages_pagination": self.pagination_spin.value(),
             "auto_rename": self.chk_rename.isChecked(),
+            "theme": self.theme_combo.currentData(),
             "user_agent": self.ua_edit.text().strip() or DEFAULTS["user_agent"],
             "proxy": self.proxy_edit.text().strip(),
             "cookie": self.cookie_edit.toPlainText().strip(),
@@ -251,6 +402,18 @@ class SettingsPage(ScrollPage):
             "min_height": self.min_h.value(),
             "min_size_kb": self.min_kb.value(),
             "filter_duplicate": self.chk_dup.isChecked(),
+            "speed_limit": self.speed_spin.value(),
+            "max_parallel_tasks": self.parallel_spin.value(),
+            "similar_threshold": self.sim_spin.value(),
+            "verify_integrity": self.chk_integrity.isChecked(),
+            "perceptual_dedupe": self.chk_perceptual.isChecked(),
+            "exclude_ads": self.chk_ads.isChecked(),
+            "ai_enabled": self.chk_ai.isChecked(),
+            "ai_api_base": self.ai_base.text().strip(),
+            "ai_api_key": self.ai_key.text().strip(),
+            "ai_model": self.ai_model.text().strip() or "gpt-4o-mini",
+            "ai_timeout": self.ai_timeout.value(),
+            "ai_auto": self.chk_ai_auto.isChecked(),
         }
 
     def save(self) -> None:
@@ -272,6 +435,7 @@ class SettingsPage(ScrollPage):
         toast(self, "设置已保存", "success")
 
     def reset_defaults(self) -> None:
+        self.theme_combo.setCurrentIndex(max(self.theme_combo.findData(DEFAULTS.get("theme", "system")), 0))
         self.dir_edit.setText(DEFAULTS["download_dir"])
         self.classify_combo.setCurrentIndex(self.classify_combo.findData(DEFAULTS["classify_mode"]))
         self.conc_spin.setValue(DEFAULTS["max_concurrent"])
@@ -287,6 +451,18 @@ class SettingsPage(ScrollPage):
         self.chk_robots.setChecked(True)
         self.chk_js.setChecked(False)
         self.chk_dup.setChecked(True)
+        self.speed_spin.setValue(0)
+        self.parallel_spin.setValue(DEFAULTS["max_parallel_tasks"])
+        self.sim_spin.setValue(DEFAULTS["similar_threshold"])
+        self.chk_integrity.setChecked(True)
+        self.chk_perceptual.setChecked(False)
+        self.chk_ads.setChecked(True)
+        self.chk_ai.setChecked(False)
+        self.chk_ai_auto.setChecked(False)
+        self.ai_base.clear()
+        self.ai_key.clear()
+        self.ai_model.setText(DEFAULTS["ai_model"])
+        self.ai_timeout.setValue(DEFAULTS["ai_timeout"])
         self.min_w.setValue(0)
         self.min_h.setValue(0)
         self.min_kb.setValue(0)

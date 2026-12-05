@@ -151,6 +151,7 @@ class TaskWorker(QThread):
         try:
             stats = spider.run(self.urls)
             self.log.emit(self.task_id, "info", f"网页分析完成：共抓取 {stats['pages']} 个页面")
+            db.bump_daily(pages=stats["pages"])
             self.pages.emit(self.task_id, stats["pages"])
             db.update_task(self.task_id, pages=stats["pages"])
             self._emit_progress()
@@ -181,6 +182,7 @@ class TaskWorker(QThread):
             )
         added = db.add_images(self.task_id, items)
         if added:
+            db.bump_daily(found=added)
             self.images_found.emit(self.task_id, added)
             self._emit_progress()
 
@@ -228,7 +230,47 @@ class TaskWorker(QThread):
             f"下载结束：成功 {summary['done']} / 失败 {summary['failed']} / 跳过 {summary['skipped']}（共 {total}）",
         )
         self._emit_progress()
+        if self.settings.get("ai_auto"):
+            self._auto_classify()
         return summary
+
+    def _auto_classify(self) -> None:
+        """下载完成后自动识别：远程 AI 优先，失败回退本地规则。"""
+        try:
+            from .analysis import ImageAnalyzer
+
+            rows = [
+                r for r in db.list_images(task_id=self.task_id, status="done")
+                if not r.get("ai_category")
+            ][:500]
+            if not rows:
+                return
+            analyzer = ImageAnalyzer(self.settings)
+            mode = "远程 AI" if analyzer.remote_ready else "本地规则"
+            self.log.emit(self.task_id, "info", f"开始自动识别 {len(rows)} 张图片（{mode}）")
+            done = 0
+            for row in rows:
+                if self._should_stop():
+                    break
+                path = Path(row.get("path") or "")
+                if not path.exists():
+                    continue
+                res = analyzer.analyze(path, row.get("url", ""), row.get("page_url", ""))
+                db.update_image_ai(
+                    int(row["id"]),
+                    category=res.category,
+                    keywords=", ".join(res.keywords),
+                    desc=res.description,
+                    score=res.score,
+                    phash=res.phash,
+                )
+                updated = db.get_image(int(row["id"]))
+                if updated:
+                    self.image_updated.emit(int(row["id"]), updated)
+                done += 1
+            self.log.emit(self.task_id, "info", f"自动识别完成：{done} 张")
+        except Exception as exc:
+            self.log.emit(self.task_id, "warn", f"自动识别失败：{exc}")
 
     def _duplicate_of(self, sha1: str, image_id: int) -> Optional[str]:
         if not self.settings.get("filter_duplicate", True) or not sha1:
@@ -250,6 +292,11 @@ class TaskWorker(QThread):
             "sha1": res.get("sha1") or "",
             "filename": res.get("filename") or "",
         }
+        if status == "done":
+            fields["finished_at"] = now_str()
+            db.bump_daily(downloaded=1, nbytes=int(res.get("size") or 0))
+        elif status == "failed":
+            db.bump_daily(failed=1)
         if status == "pending":
             fields["status"] = "pending"
         try:

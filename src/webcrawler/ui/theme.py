@@ -1,7 +1,11 @@
-"""深色专业主题：配色常量与全局 QSS。"""
+"""主题：深色 / 浅色两套配色与全局 QSS，支持跟随系统切换。"""
 from __future__ import annotations
 
-COLORS = {
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QApplication
+
+DARK = {
     "bg": "#0e1117",
     "bg_alt": "#11161f",
     "sidebar": "#121821",
@@ -22,12 +26,114 @@ COLORS = {
     "danger": "#ef5b5b",
     "purple": "#8b7cf6",
     "cyan": "#31c1d6",
+    "on_accent": "#ffffff",
+    "primary_disabled_text": "#c8d6ee",
+    "progress_bg": "#0b1119",
+    "progress_border": "#222c3d",
+    "scroll": "#2c374b",
+    "scroll_hover": "#3b4a64",
+    "danger_border": "#58343a",
+    "danger_soft": "#2a1c22",
 }
 
+LIGHT = {
+    "bg": "#f5f7fb",
+    "bg_alt": "#ffffff",
+    "sidebar": "#eef2f9",
+    "panel": "#e6ecf6",
+    "card": "#ffffff",
+    "card_hover": "#f3f7ff",
+    "card_soft": "#f7f9fd",
+    "border": "#dde4ef",
+    "border_light": "#c3cfe3",
+    "text": "#1b2436",
+    "text_sub": "#5d6a82",
+    "text_dim": "#97a3b9",
+    "accent": "#2f6fe4",
+    "accent_hover": "#4b86ef",
+    "accent_dim": "#dbe7ff",
+    "success": "#17a45e",
+    "warn": "#b9770e",
+    "danger": "#d64545",
+    "purple": "#6a5ae0",
+    "cyan": "#0f9bb0",
+    "on_accent": "#ffffff",
+    "primary_disabled_text": "#eaf1ff",
+    "progress_bg": "#e9eef8",
+    "progress_border": "#d9e1ef",
+    "scroll": "#c6d0e0",
+    "scroll_hover": "#aebbd0",
+    "danger_border": "#f0c9c9",
+    "danger_soft": "#fdeeee",
+}
 
-def qss(accent: str = "#4f8cff") -> str:
+PALETTES = {"dark": DARK, "light": LIGHT}
+_current = "dark"
+# 模块级可变字典：切换主题时就地更新，所有 `from .theme import COLORS` 同步生效
+COLORS = dict(DARK)
+
+
+def current_name() -> str:
+    return _current
+
+
+def set_theme(name: str) -> str:
+    global _current
+    name = name if name in PALETTES else "dark"
+    _current = name
+    COLORS.clear()
+    COLORS.update(PALETTES[name])
+    return name
+
+
+def system_theme() -> str:
+    app = QApplication.instance()
+    if app is None:
+        return "dark"
+    try:
+        scheme = app.styleHints().colorScheme()
+    except Exception:
+        return "dark"
+    return "light" if scheme == Qt.ColorScheme.Light else "dark"
+
+
+def resolve(mode: str) -> str:
+    """mode: system / dark / light -> 实际主题名。"""
+    mode = (mode or "system").lower()
+    if mode in ("dark", "light"):
+        return mode
+    return system_theme()
+
+
+def tint(color: str, alpha: float = 0.16) -> str:
+    """把颜色转成半透明背景色，深色/浅色主题下都能与卡片融合。"""
+    c = QColor(color)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {int(max(0.0, min(alpha, 1.0)) * 255)})"
+
+
+def build_palette() -> QPalette:
+    p = QPalette()
+    p.setColor(QPalette.Window, QColor(COLORS["bg"]))
+    p.setColor(QPalette.WindowText, QColor(COLORS["text"]))
+    p.setColor(QPalette.Base, QColor(COLORS["bg_alt"]))
+    p.setColor(QPalette.AlternateBase, QColor(COLORS["card_soft"]))
+    p.setColor(QPalette.Text, QColor(COLORS["text"]))
+    p.setColor(QPalette.Button, QColor(COLORS["card"]))
+    p.setColor(QPalette.ButtonText, QColor(COLORS["text"]))
+    p.setColor(QPalette.Highlight, QColor(COLORS["accent"]))
+    p.setColor(QPalette.HighlightedText, QColor(COLORS["on_accent"]))
+    p.setColor(QPalette.ToolTipBase, QColor(COLORS["card"]))
+    p.setColor(QPalette.ToolTipText, QColor(COLORS["text"]))
+    p.setColor(QPalette.PlaceholderText, QColor(COLORS["text_dim"]))
+    p.setColor(QPalette.Disabled, QPalette.Text, QColor(COLORS["text_dim"]))
+    p.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(COLORS["text_dim"]))
+    return p
+
+
+def qss(accent: str = "") -> str:
     c = dict(COLORS)
-    c["accent"] = accent
+    if accent:
+        c["accent"] = accent
     return f"""
 * {{
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -138,7 +244,7 @@ QPushButton:disabled {{
 QPushButton#Primary {{
     background: {c['accent']};
     border: 1px solid {c['accent']};
-    color: #ffffff;
+    color: {c['on_accent']};
     font-weight: 600;
 }}
 QPushButton#Primary:hover {{
@@ -148,15 +254,15 @@ QPushButton#Primary:hover {{
 QPushButton#Primary:disabled {{
     background: {c['accent_dim']};
     border-color: {c['accent_dim']};
-    color: #c8d6ee;
+    color: {c['primary_disabled_text']};
 }}
 QPushButton#Danger {{
     background: transparent;
-    border: 1px solid #58343a;
+    border: 1px solid {c['danger_border']};
     color: {c['danger']};
 }}
 QPushButton#Danger:hover {{
-    background: #2a1c22;
+    background: {c['danger_soft']};
     border-color: {c['danger']};
 }}
 QPushButton#Ghost {{
@@ -183,6 +289,7 @@ QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     padding: 7px 10px;
     color: {c['text']};
     selection-background-color: {c['accent_dim']};
+    selection-color: {c['text']};
 }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus,
 QDoubleSpinBox:focus, QComboBox:focus {{
@@ -205,6 +312,7 @@ QComboBox QAbstractItemView {{
     border-radius: 8px;
     padding: 4px;
     selection-background-color: {c['accent_dim']};
+    selection-color: {c['text']};
     outline: none;
 }}
 QCheckBox, QRadioButton {{
@@ -233,8 +341,8 @@ QRadioButton::indicator:checked {{
     border-color: {c['accent']};
 }}
 QProgressBar {{
-    background: #0b1119;
-    border: 1px solid #222c3d;
+    background: {c['progress_bg']};
+    border: 1px solid {c['progress_border']};
     border-radius: 6px;
     height: 10px;
     text-align: center;
@@ -250,12 +358,12 @@ QScrollBar:vertical {{
     margin: 2px;
 }}
 QScrollBar::handle:vertical {{
-    background: #2c374b;
+    background: {c['scroll']};
     border-radius: 4px;
     min-height: 30px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: #3b4a64;
+    background: {c['scroll_hover']};
 }}
 QScrollBar:horizontal {{
     background: transparent;
@@ -263,7 +371,7 @@ QScrollBar:horizontal {{
     margin: 2px;
 }}
 QScrollBar::handle:horizontal {{
-    background: #2c374b;
+    background: {c['scroll']};
     border-radius: 4px;
     min-width: 30px;
 }}
@@ -374,9 +482,11 @@ QMenu {{
 QMenu::item {{
     padding: 7px 22px 7px 14px;
     border-radius: 6px;
+    color: {c['text']};
 }}
 QMenu::item:selected {{
     background: {c['accent_dim']};
+    color: {c['text']};
 }}
 QMenu::separator {{
     height: 1px;

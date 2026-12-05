@@ -16,9 +16,10 @@ from PySide6.QtCore import QSize  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from webcrawler.config import config  # noqa: E402
+from webcrawler.ui import theme  # noqa: E402
 from webcrawler.ui.main_window import MainWindow  # noqa: E402
-from webcrawler.ui.theme import COLORS, qss  # noqa: E402
 
+THEME = os.environ.get("WIC_THEME", "dark").lower()
 OUT = BASE / "screenshots"
 OUT.mkdir(exist_ok=True)
 
@@ -26,7 +27,9 @@ OUT.mkdir(exist_ok=True)
 def main() -> None:
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    app.setStyleSheet(qss(COLORS["accent"]))
+    theme.set_theme(THEME)
+    app.setPalette(theme.build_palette())
+    app.setStyleSheet(theme.qss())
 
     # 预置演示数据，令截图更接近真实使用（写入临时 APPDATA，不影响用户数据）
     from webcrawler.db import db
@@ -34,7 +37,7 @@ def main() -> None:
     if not db.list_tasks(1):
         tid = db.create_task("示例站点 · gallery", ["https://picsum.photos/gallery"], {}, str(BASE / "Downloads" / "demo"))
         names = ["photo1.jpg", "photo2.png", "photo3.webp", "big.bmp", "vector.svg",
-                 "icon.gif", "tiny.png", "placeholder.gif"]
+                 "icon.gif", "tiny.png", "photo1.jpg"]
         rows = []
         for i in range(12):
             name = names[i % len(names)]
@@ -58,7 +61,32 @@ def main() -> None:
             })
         db.add_images(tid, rows)
         db.refresh_task_counts(tid)
-        db.update_task(tid, status="done", total=12, done=11, failed=1, speed=0)
+        db.update_task(tid, status="done", total=12, done=11, failed=1, speed=0, pages=147)
+        for row in db.list_images(task_id=tid, limit=50):
+            src = BASE / "tests" / "site" / "images" / Path(row["url"]).name
+            if src.exists():
+                db.update_image(row["id"], path=str(src), size=src.stat().st_size)
+        # V2 演示数据：分类、标签、收藏、规则、流程、每日统计
+        cats = ["人物", "动物", "风景", "建筑", "商品", "插画", "其他"]
+        for i, row in enumerate(db.list_images(task_id=tid, limit=50)):
+            db.update_image_ai(row["id"], cats[i % len(cats)], f"示例,图片{i + 1}",
+                               f"{cats[i % len(cats)]}类示例图片，用于界面预览", 0.82, "")
+            if i % 4 == 0:
+                db.set_favorite([row["id"]], True)
+            db.set_tags([row["id"]], "精选" if i % 3 == 0 else "示例")
+        import time as _time
+        for day_offset in range(6, -1, -1):
+            day = _time.strftime("%Y-%m-%d", _time.localtime(_time.time() - day_offset * 86400))
+            db.bump_daily(pages=12 + (6 - day_offset) * 3, found=1 + (6 - day_offset),
+                          downloaded=1 + (6 - day_offset), nbytes=(6 + day_offset) * 1024 * 1024, day=day)
+        db.add_rule("示例图片站", "picsum.photos",
+                    {"render_js": True, "lazy_scroll": 6, "pagination": True, "depth": 1})
+        db.add_workflow("每日壁纸采集", {
+            "urls": ["https://picsum.photos/gallery"],
+            "steps": ["extract", "filter", "dedupe", "ai", "download", "archive"],
+            "options": {"render_js": True, "pagination": True},
+            "archive": "category",
+        }, "daily:03:00")
 
     win = MainWindow(config)
     win.resize(1440, 900)
@@ -83,10 +111,10 @@ def main() -> None:
     srv = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    for i in range(9):
+    for i in range(14):
         win.switch_page(i)
         app.processEvents()
-        if i == 2:
+        if i == 10:
             win.browser.view.setUrl(QUrl("http://127.0.0.1:8765/index.html"))
             import time
 
@@ -112,7 +140,8 @@ def main() -> None:
         for _ in range(3):
             app.processEvents()
         pix = win.grab()
-        path = OUT / f"page_{i}.png"
+        prefix = "" if THEME == "dark" else f"{THEME}_"
+        path = OUT / f"{prefix}page_{i}.png"
         pix.save(str(path))
         print("saved", path, pix.size().width(), pix.size().height())
 
@@ -122,3 +151,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+

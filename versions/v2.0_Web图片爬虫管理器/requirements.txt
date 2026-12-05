@@ -1,0 +1,11 @@
+PySide6==6.12.1
+requests==2.34.2
+beautifulsoup4==4.15.0
+lxml>=5.0
+Pillow==13.0.0
+
+# 可选：JS 渲染抓取（未安装时可用内置浏览器替代）
+# playwright>=1.40
+
+# 打包
+pyinstaller==6.22.3

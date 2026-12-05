@@ -4,8 +4,13 @@ beautifulsoup4==4.15.0
 lxml>=5.0
 Pillow==13.0.0
 
-# 可选：JS 渲染抓取（未安装时可用内置浏览器替代）
-# playwright>=1.40
+# 动态渲染与代理
+playwright==1.65.3
+PySocks==1.7.1
+
+# 图像识别与质量检测
+opencv-python==5.1.0.95
+numpy>=2.0
 
 # 打包
 pyinstaller==6.22.3

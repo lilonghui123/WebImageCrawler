@@ -36,7 +36,8 @@ class AboutPage(ScrollPage):
         sub = QLabel(f"{APP_NAME_EN}   ·   版本 V{APP_VERSION}   ·   构建 {APP_BUILD}")
         sub.setObjectName("Muted")
         box.addWidget(sub)
-        desc = QLabel("面向 Windows 10 / 11 的桌面级图片采集工具：网页解析、批量并发下载、去重与分类管理一体化。")
+        desc = QLabel("V2.0 专业增强版：Playwright 动态渲染、AI 图片识别、感知去重、多线程限速下载、"
+                      "自动化工作流与统计中心，数据从 V1 无缝升级。")
         desc.setObjectName("Muted")
         desc.setWordWrap(True)
         box.addWidget(desc)
@@ -49,12 +50,14 @@ class AboutPage(ScrollPage):
         grid.setHorizontalSpacing(22)
         grid.setVerticalSpacing(10)
         items = [
-            ("globe", "网页图片抓取", "img / data-src / srcset / CSS 背景图 / 懒加载 / 自动翻页 / 多级深度"),
-            ("download", "批量下载", "并发下载、断点续传、失败重试、实时进度与速度统计"),
-            ("image", "图片筛选", "格式、尺寸、分辨率、文件大小、关键词与内容去重"),
-            ("folder", "分类管理", "按格式/站点/日期自动归档，批量重命名、移动、导出 ZIP"),
-            ("clock", "历史与任务", "任务级暂停/继续/停止，完整历史留痕可重跑"),
-            ("shield", "合规采集", "遵循 robots.txt，不绕过登录、验证码与反爬安全措施"),
+            ("globe", "智能采集", "静态/动态网页、Playwright 渲染、懒加载、无限滚动、分页与多层链接"),
+            ("spark", "AI 图片识别", "自动分类、关键词与描述；接口不可用时回退本地规则，断网也能分类"),
+            ("magnet", "相似去重", "感知哈希比对，保留最高清的一张，支持阈值调整"),
+            ("download", "专业下载", "多线程、限速、断点续传、完整性校验、任务队列与失败重试"),
+            ("grid", "图片资源库", "分类/收藏/标签筛选，批量转格式、压缩、重命名与导出"),
+            ("clock", "自动化工作流", "采集→筛选→去重→识别→下载→归档，支持定时执行"),
+            ("shield", "网络与合规", "HTTP/SOCKS5 代理、UA/Cookie、频率限制；遵循 robots.txt"),
+            ("folder", "数据与统计", "SQLite 数据库、每日统计、数据库备份与 V1 数据迁移"),
         ]
         for i, (ic, title, desc) in enumerate(items):
             cell = QWidget()

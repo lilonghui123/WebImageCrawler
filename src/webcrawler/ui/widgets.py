@@ -18,29 +18,37 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
-from .theme import COLORS
+from .theme import COLORS, tint
 
+# 状态 -> (文案, 调色板键名, 背景透明度)；颜色在渲染时读取，切换主题后自动跟随
 STATUS_MAP = {
-    "pending": ("等待中", COLORS["text_sub"], "#1e2635"),
-    "crawling": ("采集中", COLORS["accent"], "#1b2b46"),
-    "downloading": ("下载中", COLORS["cyan"], "#12333a"),
-    "running": ("运行中", COLORS["accent"], "#1b2b46"),
-    "paused": ("已暂停", COLORS["warn"], "#3a2f18"),
-    "stopped": ("已停止", COLORS["text_sub"], "#242b38"),
-    "done": ("已完成", COLORS["success"], "#163227"),
-    "completed": ("已完成", COLORS["success"], "#163227"),
-    "error": ("出错", COLORS["danger"], "#3a1f22"),
+    "pending": ("等待中", "text_sub", 0.14),
+    "crawling": ("采集中", "accent", 0.18),
+    "downloading": ("下载中", "cyan", 0.18),
+    "running": ("运行中", "accent", 0.18),
+    "paused": ("已暂停", "warn", 0.18),
+    "stopped": ("已停止", "text_sub", 0.14),
+    "done": ("已完成", "success", 0.18),
+    "completed": ("已完成", "success", 0.18),
+    "error": ("出错", "danger", 0.18),
 }
+STATUS_FALLBACK = ("", "text_sub", 0.14)
+
+
+def _badge_style(status: str) -> tuple:
+    text, key, alpha = STATUS_MAP.get(status, (status,) + STATUS_FALLBACK[1:])
+    color = COLORS.get(key, COLORS["text_sub"])
+    return text, color, tint(color, alpha)
 
 
 def status_badge(status: str) -> QLabel:
-    label = QLabel(STATUS_MAP.get(status, (status, COLORS["text_sub"], "#242b38"))[0])
+    label = QLabel(_badge_style(status)[0])
     render_badge(label, status)
     return label
 
 
 def render_badge(label: QLabel, status: str) -> None:
-    text, color, bg = STATUS_MAP.get(status, (status, COLORS["text_sub"], "#242b38"))
+    text, color, bg = _badge_style(status)
     label.setText(text)
     label.setStyleSheet(
         f"background:{bg}; color:{color}; border-radius:9px; padding:2px 10px; font-size:11px;"
@@ -209,12 +217,13 @@ class Toast(QLabel):
     def __init__(self, parent: QWidget, text: str, kind: str = "info") -> None:
         super().__init__(text, parent)
         colors = {
-            "info": (COLORS["accent"], "#182236"),
-            "success": (COLORS["success"], "#15291f"),
-            "warn": (COLORS["warn"], "#322715"),
-            "error": (COLORS["danger"], "#331c20"),
+            "info": COLORS["accent"],
+            "success": COLORS["success"],
+            "warn": COLORS["warn"],
+            "error": COLORS["danger"],
         }
-        accent, bg = colors.get(kind, colors["info"])
+        accent = colors.get(kind, colors["info"])
+        bg = tint(COLORS["card_hover"], 0.97)
         self.setStyleSheet(
             f"background:{bg}; color:{COLORS['text']}; border:1px solid {accent};"
             f"border-radius:10px; padding:10px 18px; font-size:13px;"

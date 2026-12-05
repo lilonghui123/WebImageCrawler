@@ -233,7 +233,67 @@ def _parse_dim_hint(tag) -> Tuple[int, int]:
     return 0, 0
 
 
-def extract_links(html: str, page_url: str) -> PageLinks:
+@dataclass
+class PageStructure:
+    images_static: int = 0
+    lazy_attrs: int = 0
+    scripts: int = 0
+    json_scripts: int = 0
+    frames: int = 0
+    has_next: bool = False
+    infinite_hint: bool = False
+
+    @property
+    def dynamic_likely(self) -> bool:
+        if self.images_static <= 1 and self.scripts >= 1:
+            return True
+        return self.images_static <= 2 and (self.scripts >= 5 or self.json_scripts >= 2 or self.infinite_hint)
+
+    def summary(self) -> str:
+        bits = [f"静态图片 {self.images_static}"]
+        if self.lazy_attrs:
+            bits.append(f"懒加载属性 {self.lazy_attrs}")
+        if self.scripts:
+            bits.append(f"脚本 {self.scripts}")
+        if self.frames:
+            bits.append(f"内嵌框架 {self.frames}")
+        if self.has_next:
+            bits.append("检测到分页")
+        if self.infinite_hint:
+            bits.append("疑似无限滚动")
+        return "、".join(bits)
+
+
+def analyze_structure(html: str, page_url: str) -> PageStructure:
+    """轻量分析页面结构，用于智能选择解析策略。"""
+    st = PageStructure()
+    if not html:
+        return st
+    try:
+        soup = BeautifulSoup(html, "lxml")
+    except Exception:
+        return st
+    st.images_static = len(soup.find_all("img"))
+    lazy = 0
+    for tag in soup.find_all(["img", "source", "div", "section"]):
+        for attr in LAZY_ATTRS:
+            if tag.has_attr(attr):
+                lazy += 1
+                break
+    st.lazy_attrs = lazy
+    scripts = soup.find_all("script")
+    st.scripts = len(scripts)
+    st.json_scripts = sum(1 for s in scripts if (s.get("type") or "").lower() in ("application/json", "application/ld+json"))
+    st.frames = len(soup.find_all(["iframe", "frame"]))
+    st.has_next = bool(extract_links(html, page_url).next_page)
+    markers = ("infinite", "intersectionobserver", "scrolltoload", "loadmore", "load-more",
+               "lazyload", "scrollheight", "onscroll", "addEventListener('scroll'", 'addeventlistener("scroll"')
+    text = html[:400000].lower()
+    st.infinite_hint = any(m in text for m in markers)
+    return st
+
+
+def extract_links(html: str, page_url: str, next_selector: str = "") -> PageLinks:
     soup = BeautifulSoup(html, "lxml")
     links: List[Tuple[str, str]] = []
     seen = set()
@@ -246,10 +306,19 @@ def extract_links(html: str, page_url: str) -> PageLinks:
         links.append((url, text))
 
     next_page = ""
+    # 站点规则自定义的下一页选择器优先
+    if next_selector:
+        try:
+            node = soup.select_one(next_selector)
+            if node is not None:
+                href = node.get("href") if node.name == "a" else None
+                next_page = normalize_url(page_url, href or "") or ""
+        except Exception:
+            next_page = ""
     # rel=next 优先
     for link in soup.find_all("link", rel=True):
         rel = " ".join(link.get("rel") or []).lower()
-        if "next" in rel and link.get("href"):
+        if not next_page and "next" in rel and link.get("href"):
             next_page = normalize_url(page_url, link["href"]) or ""
             if next_page:
                 break

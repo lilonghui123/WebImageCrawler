@@ -1,13 +1,14 @@
-"""首页：快速开始采集 + 实时统计 + 最近任务。"""
+"""数据总览：8 项核心指标 + 趋势图 + 占比 + 快速采集 + 实时任务与日志。"""
 from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -27,8 +28,9 @@ from ...config import Config
 from ...db import db
 from ...services.task_manager import TaskManager
 from .. import icons
+from ..charts import DonutChart, MiniBars, TrendChart
 from ..theme import COLORS
-from ..utils import human_speed, open_path
+from ..utils import human_size, human_speed, open_path
 from ..widgets import Card, PageHeader, StatCard, ghost_button, primary_button, render_badge, status_badge, toast
 from .base import ScrollPage
 
@@ -41,17 +43,41 @@ class HomePage(ScrollPage):
         self.config = config
         self.manager = manager
         self.current_task_id: Optional[int] = None
-        self._last_log_lines: list[str] = []
+        self._rules: List[Dict[str, Any]] = []
 
         # ---------- 页头 ----------
-        header = PageHeader("首页", "输入网页地址，自动提取页面中的图片并批量下载")
+        header = PageHeader("数据总览", "采集、识别、下载与图片资产的全局状态")
         btn_dir = ghost_button("打开下载目录", "folder")
         btn_dir.clicked.connect(lambda: open_path(self.config.download_dir))
         header.add_action(btn_dir)
+        btn_refresh = ghost_button("刷新统计", "refresh")
+        btn_refresh.clicked.connect(self.refresh_all)
+        header.add_action(btn_refresh)
         self.add(header)
 
-        # ---------- 采集卡片 ----------
-        hero = Card()
+        # ---------- 8 项统计 ----------
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        self.card_pages = StatCard("累计采集网页", "0", "globe", COLORS["accent"])
+        self.card_found = StatCard("累计发现图片", "0", "image", COLORS["cyan"])
+        self.card_downloaded = StatCard("累计下载图片", "0", "check", COLORS["success"])
+        self.card_today_pages = StatCard("今日采集数量", "0", "spark", COLORS["purple"])
+        self.card_today_dl = StatCard("今日下载数量", "0", "download", COLORS["success"])
+        self.card_speed = StatCard("当前下载速度", "0", "download", COLORS["cyan"], "KB/s")
+        self.card_running = StatCard("当前运行任务", "0", "play", COLORS["warn"])
+        self.card_disk = StatCard("磁盘占用空间", "0", "folder", COLORS["purple"], "MB")
+        cards = [self.card_pages, self.card_found, self.card_downloaded, self.card_today_pages,
+                 self.card_today_dl, self.card_speed, self.card_running, self.card_disk]
+        for i, card in enumerate(cards):
+            card.setMinimumHeight(84)
+            grid.addWidget(card, i // 4, i % 4)
+        self.addLayout(grid)
+        self.card_found.clicked.connect(lambda: self.request_navigate.emit(3))
+        self.card_downloaded.clicked.connect(lambda: self.request_navigate.emit(3))
+        self.card_running.clicked.connect(lambda: self.request_navigate.emit(5))
+
+        # ---------- 快速采集 ----------
+        hero = Card("快速采集", "输入网页地址直接开始；复杂采集可前往「网页采集」")
         row = QHBoxLayout()
         row.setSpacing(10)
         self.url_edit = QLineEdit()
@@ -61,7 +87,7 @@ class HomePage(ScrollPage):
         row.addWidget(self.url_edit, 1)
         self.btn_start = primary_button("开始采集", "download")
         self.btn_start.setMinimumHeight(42)
-        self.btn_start.setMinimumWidth(120)
+        self.btn_start.setMinimumWidth(118)
         self.btn_start.clicked.connect(self.start_crawl)
         row.addWidget(self.btn_start)
         self.btn_pause = ghost_button("暂停", "pause")
@@ -77,7 +103,12 @@ class HomePage(ScrollPage):
         hero.body.addLayout(row)
 
         opts = QHBoxLayout()
-        opts.setSpacing(14)
+        opts.setSpacing(12)
+        opts.addWidget(QLabel("采集规则"))
+        self.rule_combo = QComboBox()
+        self.rule_combo.setMinimumWidth(170)
+        self.rule_combo.currentIndexChanged.connect(self._on_rule_changed)
+        opts.addWidget(self.rule_combo)
         opts.addWidget(QLabel("保存目录"))
         self.dir_edit = QLineEdit(str(self.config.download_dir))
         self.dir_edit.setReadOnly(True)
@@ -86,65 +117,80 @@ class HomePage(ScrollPage):
         btn_browse = ghost_button("浏览", "folder")
         btn_browse.clicked.connect(self.browse_dir)
         opts.addWidget(btn_browse)
-
-        opts.addSpacing(8)
-        opts.addWidget(QLabel("抓取深度"))
+        opts.addWidget(QLabel("深度"))
         self.depth_spin = QSpinBox()
         self.depth_spin.setRange(0, 5)
         self.depth_spin.setValue(int(self.config.get("depth") or 0))
-        self.depth_spin.setFixedWidth(64)
-        self.depth_spin.setToolTip("0 = 仅当前页面及分页；1 以上会继续进入页面内的链接")
+        self.depth_spin.setFixedWidth(58)
         opts.addWidget(self.depth_spin)
-
         opts.addWidget(QLabel("并发"))
         self.conc_spin = QSpinBox()
         self.conc_spin.setRange(1, 32)
         self.conc_spin.setValue(int(self.config.get("max_concurrent") or 8))
-        self.conc_spin.setFixedWidth(64)
+        self.conc_spin.setFixedWidth(58)
         opts.addWidget(self.conc_spin)
-
-        self.auto_dl = QCheckBox("采集完成后自动下载")
-        self.auto_dl.setChecked(True)
-        opts.addWidget(self.auto_dl)
-        opts.addStretch(1)
         hero.body.addLayout(opts)
 
-        tip = QLabel("提示：仅采集您有权访问和使用的公开图片，软件会遵循 robots.txt 与网站访问限制")
+        flags = QHBoxLayout()
+        flags.setSpacing(16)
+        self.chk_render = QCheckBox("JavaScript 渲染")
+        self.chk_render.setChecked(bool(self.config.get("render_js")))
+        self.chk_lazy = QCheckBox("懒加载滚动")
+        self.chk_lazy.setChecked(True)
+        self.chk_page = QCheckBox("自动翻页")
+        self.chk_page.setChecked(bool(self.config.get("pagination")))
+        self.chk_infinite = QCheckBox("无限滚动")
+        self.chk_infinite.setChecked(bool(self.config.get("infinite_scroll")))
+        self.chk_ai = QCheckBox("下载后 AI 识别")
+        self.chk_ai.setChecked(bool(self.config.get("ai_auto")))
+        self.chk_auto_dl = QCheckBox("采集后自动下载")
+        self.chk_auto_dl.setChecked(True)
+        for w in (self.chk_render, self.chk_lazy, self.chk_page, self.chk_infinite, self.chk_ai, self.chk_auto_dl):
+            flags.addWidget(w)
+        flags.addStretch(1)
+        hero.body.addLayout(flags)
+        tip = QLabel("仅采集您有权访问和使用的公开图片；软件遵循 robots.txt，不绕过验证码或登录验证")
         tip.setObjectName("Dim")
         hero.body.addWidget(tip)
         self.add(hero)
 
-        # ---------- 统计卡 ----------
-        stats = QHBoxLayout()
-        stats.setSpacing(14)
-        self.card_total = StatCard("图片总数", "0", "image", COLORS["accent"])
-        self.card_done = StatCard("已下载", "0", "check", COLORS["success"])
-        self.card_speed = StatCard("下载速度", "0", "download", COLORS["cyan"], "KB/s")
-        self.card_progress = StatCard("采集进度", "0", "spark", COLORS["purple"], "%")
-        for c in (self.card_total, self.card_done, self.card_speed, self.card_progress):
-            stats.addWidget(c)
-        self.card_total.clicked.connect(lambda: self.request_navigate.emit(3))
-        self.card_done.clicked.connect(lambda: self.request_navigate.emit(3))
-        self.addLayout(stats)
+        # ---------- 趋势 ----------
+        trend_card = Card("近 7 日趋势", "每日发现的图片与成功下载数量")
+        self.trend = TrendChart()
+        trend_card.body.addWidget(self.trend)
+        self.add(trend_card)
 
-        # ---------- 进度 + 日志 ----------
+        # ---------- 占比 ----------
+        share = QHBoxLayout()
+        share.setSpacing(12)
+        fmt_card = Card("图片格式占比", "按已下载文件的真实格式统计")
+        self.fmt_chart = DonutChart()
+        fmt_card.body.addWidget(self.fmt_chart)
+        share.addWidget(fmt_card, 1)
+        cat_card = Card("图片分类占比", "AI 或本地规则识别后的分类结果")
+        self.cat_chart = MiniBars()
+        cat_card.body.addWidget(self.cat_chart)
+        self.rate_label = QLabel("下载成功率 -")
+        self.rate_label.setObjectName("Muted")
+        cat_card.body.addWidget(self.rate_label)
+        share.addWidget(cat_card, 1)
+        self.addLayout(share)
+
+        # ---------- 当前任务 ----------
         prog_card = Card("当前任务", "采集与下载的实时状态")
         self.task_name_label = QLabel("尚未开始任务")
         self.task_name_label.setObjectName("SectionTitle")
         prog_card.add_header_widget(self.task_name_label)
         self.status_badge = status_badge("pending")
         prog_card.add_header_widget(self.status_badge)
-
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.setFixedHeight(10)
         prog_card.body.addWidget(self.progress)
-
         self.progress_info = QLabel("等待开始")
         self.progress_info.setObjectName("Muted")
         prog_card.body.addWidget(self.progress_info)
-
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(300)
@@ -158,7 +204,7 @@ class HomePage(ScrollPage):
         self.add(prog_card)
 
         # ---------- 最近任务 ----------
-        recent = Card("最近采集任务", "双击任意一行可进入任务管理")
+        recent = Card("最近采集任务", "双击任意一行可进入下载任务页")
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["任务名称", "网页地址", "状态", "图片 / 已下载", "时间"])
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -170,14 +216,13 @@ class HomePage(ScrollPage):
         self.table.setFixedHeight(214)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().resizeSection(0, 240)
-        self.table.horizontalHeader().resizeSection(1, 330)
         self.table.horizontalHeader().resizeSection(2, 100)
         self.table.horizontalHeader().resizeSection(3, 130)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table.cellDoubleClicked.connect(lambda r, c: self.request_navigate.emit(4))
+        self.table.cellDoubleClicked.connect(lambda r, c: self.request_navigate.emit(5))
         recent.body.addWidget(self.table)
         more = ghost_button("查看全部任务", "download")
-        more.clicked.connect(lambda: self.request_navigate.emit(4))
+        more.clicked.connect(lambda: self.request_navigate.emit(5))
         recent.add_header_widget(more)
         self.add(recent)
 
@@ -191,6 +236,85 @@ class HomePage(ScrollPage):
         self._tick = QTimer(self)
         self._tick.timeout.connect(self._refresh_speed)
         self._tick.start(900)
+        self.refresh_rules()
+        self.refresh_all()
+
+    # ---------- 数据 ----------
+    def refresh_rules(self) -> None:
+        self._rules = db.list_rules()
+        current = self.rule_combo.currentData()
+        self.rule_combo.blockSignals(True)
+        self.rule_combo.clear()
+        self.rule_combo.addItem("自动匹配（按域名）", -1)
+        for rule in self._rules:
+            self.rule_combo.addItem(rule["name"], rule["id"])
+        idx = self.rule_combo.findData(current if current is not None else -1)
+        self.rule_combo.setCurrentIndex(max(0, idx))
+        self.rule_combo.blockSignals(False)
+
+    def _selected_rule(self) -> Dict[str, Any]:
+        rid = self.rule_combo.currentData()
+        if rid in (-1, None):
+            return {}
+        return next((r for r in self._rules if r["id"] == rid), {})
+
+    def _on_rule_changed(self) -> None:
+        rule = self._selected_rule()
+        cfg = rule.get("config") or {}
+        if not rule:
+            return
+        if "depth" in cfg:
+            self.depth_spin.setValue(int(cfg["depth"]))
+        self.chk_render.setChecked(bool(cfg.get("render_js", self.chk_render.isChecked())))
+        self.chk_page.setChecked(bool(cfg.get("pagination", self.chk_page.isChecked())))
+        self.chk_infinite.setChecked(bool(cfg.get("infinite_scroll", False)))
+
+    def refresh_all(self) -> None:
+        totals = db.totals()
+        today = db.today()
+        snap = self.manager.active_progress()
+        running = self.manager.running_count()
+        self.card_pages.set_value(str(totals["pages"]))
+        self.card_found.set_value(str(totals["found"]))
+        self.card_downloaded.set_value(str(totals["downloaded"]))
+        self.card_today_pages.set_value(str(today["pages"]))
+        self.card_today_dl.set_value(str(today["downloaded"]))
+        self.card_running.set_value(str(running))
+        bytes_done = totals["bytes"]
+        if bytes_done >= 1024 ** 3:
+            self.card_disk.set_value(f"{bytes_done / 1024 ** 3:.2f}")
+            self.card_disk.set_suffix("GB")
+        else:
+            self.card_disk.set_value(f"{bytes_done / 1024 ** 2:.1f}")
+            self.card_disk.set_suffix("MB")
+        if running:
+            self.card_speed.set_value(f"{snap.get('speed', 0) / 1024:.0f}")
+        else:
+            self.card_speed.set_value("0")
+
+        # 7 日趋势
+        days = db.daily_stats(7)
+        by_day = {d["day"]: d for d in days}
+        labels, found, downloaded = [], [], []
+        for i in range(6, -1, -1):
+            day = time.strftime("%Y-%m-%d", time.localtime(time.time() - i * 86400))
+            entry = by_day.get(day, {})
+            labels.append(day[5:])
+            found.append(int(entry.get("found") or 0))
+            downloaded.append(int(entry.get("downloaded") or 0))
+        self.trend.set_data(labels, [("发现图片", COLORS["cyan"], found), ("下载图片", COLORS["success"], downloaded)])
+
+        palette = [COLORS["accent"], COLORS["cyan"], COLORS["success"], COLORS["warn"], COLORS["purple"], COLORS["danger"]]
+        fmts = db.format_counts()
+        self.fmt_chart.set_data([
+            (str(f["fmt"]).upper(), f["c"], palette[i % len(palette)]) for i, f in enumerate(fmts[:6])
+        ])
+        cats = db.category_counts()
+        self.cat_chart.set_data([(str(c["cat"]), c["c"]) for c in cats])
+        rate = db.success_rate()
+        self.rate_label.setText(
+            f"下载成功率 {rate['rate']:.1f}%  ·  成功 {rate['ok']}  ·  失败 {rate['failed']}"
+        )
         self.refresh_recent()
 
     # ---------- 操作 ----------
@@ -202,23 +326,32 @@ class HomePage(ScrollPage):
     def start_crawl(self) -> None:
         from ..utils import normalize_url_input
 
-        raw = self.url_edit.text().strip()
-        url = normalize_url_input(raw)
+        url = normalize_url_input(self.url_edit.text().strip())
         if not url:
             toast(self, "请输入有效的网页地址，例如 https://example.com", "warn")
             self.url_edit.setFocus()
             return
-        if self.manager.running_count() >= 6:
+        if self.manager.running_count() >= int(self.config.get("max_parallel_tasks") or 2) + 4:
             toast(self, "同时运行的任务过多，请先在下载任务中暂停或停止部分任务", "warn")
             return
         settings = self.config.as_dict()
-        settings.update(
-            {
-                "depth": self.depth_spin.value(),
-                "max_concurrent": self.conc_spin.value(),
-                "download_dir": self.dir_edit.text(),
-            }
-        )
+        rule = self._selected_rule()
+        if not rule:
+            rule = db.match_rule(url) or {}
+        if rule:
+            settings["rule"] = rule.get("config") or {}
+            if rule.get("id"):
+                db.touch_rule(rule["id"])
+        settings.update({
+            "depth": self.depth_spin.value(),
+            "max_concurrent": self.conc_spin.value(),
+            "download_dir": self.dir_edit.text(),
+            "render_js": self.chk_render.isChecked(),
+            "lazy_scroll": int(self.config.get("lazy_scroll") or 6) if self.chk_lazy.isChecked() else 0,
+            "pagination": self.chk_page.isChecked(),
+            "infinite_scroll": self.chk_infinite.isChecked(),
+            "ai_auto": self.chk_ai.isChecked(),
+        })
         try:
             task_id = self.manager.create_task(
                 [url], settings=settings, save_dir=self.dir_edit.text(), depth=self.depth_spin.value()
@@ -226,7 +359,6 @@ class HomePage(ScrollPage):
         except Exception as exc:
             toast(self, f"创建任务失败：{exc}", "error")
             return
-        self.config.update({"depth": self.depth_spin.value(), "max_concurrent": self.conc_spin.value()})
         self.current_task_id = task_id
         task = db.get_task(task_id) or {}
         self.task_name_label.setText(task.get("name", ""))
@@ -234,8 +366,7 @@ class HomePage(ScrollPage):
         self.progress.setValue(0)
         self.log_view.clear()
         self.log_view.appendPlainText(f"[{time.strftime('%H:%M:%S')}] 任务已创建：{url}")
-        mode = "full" if self.auto_dl.isChecked() else "crawl"
-        self.manager.start(task_id, mode=mode)
+        self.manager.start(task_id, mode="full" if self.chk_auto_dl.isChecked() else "crawl")
         self.btn_pause.setEnabled(True)
         self.btn_stop.setEnabled(True)
         self.btn_start.setEnabled(False)
@@ -256,7 +387,7 @@ class HomePage(ScrollPage):
                 self.manager.pause(self.current_task_id)
                 self.btn_pause.setText("继续")
                 self.btn_pause.setIcon(icons.icon("play", COLORS["text_sub"], 16))
-                toast(self, "已暂停（已开始的图片下载会完成当前分块）", "warn")
+                toast(self, "已暂停（正在下载的分块会完成）", "warn")
 
     def stop_crawl(self) -> None:
         if self.current_task_id is None:
@@ -277,14 +408,9 @@ class HomePage(ScrollPage):
         done = snap.get("done", 0)
         failed = snap.get("failed", 0)
         skipped = snap.get("skipped", 0)
-        self.card_total.set_value(str(total))
-        self.card_done.set_value(str(done))
         finished = done + failed + skipped
         pct = int(finished * 100 / total) if total else 0
-        if snap.get("status") in ("done", "stopped", "error") and pct < 100 and total:
-            pct = 100 if snap.get("status") == "done" else pct
         self.progress.setValue(pct)
-        self.card_progress.set_value(str(pct))
         skin = snap.get("status")
         render_badge(self.status_badge, skin if skin in ("paused", "done", "stopped", "error", "crawling", "downloading") else "downloading")
         self.progress_info.setText(
@@ -305,6 +431,12 @@ class HomePage(ScrollPage):
         else:
             self.card_speed.set_value(f"{speed / 1024:.0f}")
             self.card_speed.set_suffix("KB/s")
+        self.card_running.set_value(str(self.manager.running_count()))
+        if int(time.time()) % 10 == 0:
+            totals = db.totals()
+            self.card_downloaded.set_value(str(totals["downloaded"]))
+            today = db.today()
+            self.card_today_dl.set_value(str(today["downloaded"]))
 
     def on_state(self, task_id: int, status: str) -> None:
         if task_id == self.current_task_id:
@@ -325,7 +457,8 @@ class HomePage(ScrollPage):
         if task_id != self.current_task_id:
             return
         task = db.get_task(task_id) or {}
-        self.card_total.set_value(str(task.get("total", 0)))
+        self.card_found.set_value(str(db.totals()["found"]))
+        self.progress_info.setText(f"已发现 {task.get('total', 0)} 张图片，准备下载…")
 
     def on_log(self, task_id: int, level: str, message: str) -> None:
         if task_id != self.current_task_id:
@@ -345,7 +478,7 @@ class HomePage(ScrollPage):
         self.btn_start.setEnabled(True)
         self.btn_pause.setEnabled(False)
         self.btn_stop.setEnabled(False)
-        self.refresh_recent()
+        self.refresh_all()
 
     # ---------- 最近任务 ----------
     def refresh_recent(self) -> None:
@@ -374,9 +507,12 @@ class HomePage(ScrollPage):
                 info = self._recent_widgets.get(t["id"])
                 if not info:
                     continue
-                r = info["row"]
                 render_badge(info["badge"], t.get("status", "pending"))
-                item = self.table.item(r, 3)
+                item = self.table.item(info["row"], 3)
                 if item:
                     item.setText(f"{t.get('total', 0)} / {t.get('done', 0)}")
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.refresh_rules()
+        self.refresh_all()

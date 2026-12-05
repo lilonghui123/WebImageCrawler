@@ -9,13 +9,16 @@ from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -27,7 +30,7 @@ from ...config import Config
 from ...db import db
 from ...services.task_manager import TaskManager
 from .. import icons
-from ..theme import COLORS
+from ..theme import COLORS, tint
 from ..utils import normalize_url_input, open_path, short_url
 from ..widgets import (
     Card,
@@ -61,14 +64,20 @@ class CrawlPage(Page):
 
         # ================= 左侧表单 =================
         left = QWidget()
-        left.setFixedWidth(430)
+        left.setMinimumWidth(420)
         left_lay = QVBoxLayout(left)
         left_lay.setContentsMargins(0, 0, 0, 0)
         left_lay.setSpacing(14)
 
-        header = PageHeader("网页采集", "支持多网页批量、分页与深度抓取")
-        btn_browser = ghost_button("在浏览器中打开", "browser")
+        header = PageHeader("网页采集", "静态 / 动态网页、懒加载、无限滚动、分页与多层链接")
+        btn_history = ghost_button("历史", "clock")
+        btn_history.clicked.connect(lambda: self.request_navigate.emit(12))
+        btn_browser = ghost_button("浏览器", "browser")
         btn_browser.clicked.connect(self.open_in_browser)
+        btn_rule = ghost_button("保存规则", "shield")
+        btn_rule.clicked.connect(self.save_as_rule)
+        header.add_action(btn_rule)
+        header.add_action(btn_history)
         header.add_action(btn_browser)
         left_lay.addWidget(header)
 
@@ -78,6 +87,15 @@ class CrawlPage(Page):
         self.url_input.setPlaceholderText("https://example.com/gallery\nhttps://example.com/news")
         self.url_input.setFixedHeight(84)
         form.body.addWidget(self.url_input)
+
+        rule_row = QHBoxLayout()
+        rule_row.setSpacing(8)
+        rule_row.addWidget(QLabel("采集规则"))
+        self.rule_combo = QComboBox()
+        self.rule_combo.setMinimumWidth(180)
+        self.rule_combo.currentIndexChanged.connect(self.apply_rule)
+        rule_row.addWidget(self.rule_combo, 1)
+        form.body.addLayout(rule_row)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
@@ -123,17 +141,48 @@ class CrawlPage(Page):
         self.chk_same.setChecked(bool(self.config.get("same_domain", True)))
         self.chk_page = QCheckBox("自动翻页")
         self.chk_page.setChecked(bool(self.config.get("pagination", True)))
-        self.chk_js = QCheckBox("动态渲染（需 Playwright）")
+        self.chk_js = QCheckBox("JavaScript 渲染")
         self.chk_js.setChecked(bool(self.config.get("render_js", False)))
+        self.chk_lazy = QCheckBox("懒加载滚动")
+        self.chk_lazy.setChecked(True)
+        self.chk_infinite = QCheckBox("无限滚动")
+        self.chk_infinite.setChecked(bool(self.config.get("infinite_scroll")))
         self.chk_auto = QCheckBox("采集后自动下载")
         self.chk_auto.setChecked(True)
+        self.chk_ai = QCheckBox("下载后 AI 识别")
+        self.chk_ai.setChecked(bool(self.config.get("ai_auto")))
         chk_row = QGridLayout()
         chk_row.setHorizontalSpacing(10)
         chk_row.addWidget(self.chk_same, 0, 0)
         chk_row.addWidget(self.chk_page, 0, 1)
         chk_row.addWidget(self.chk_js, 1, 0)
-        chk_row.addWidget(self.chk_auto, 1, 1)
+        chk_row.addWidget(self.chk_lazy, 1, 1)
+        chk_row.addWidget(self.chk_infinite, 2, 0)
+        chk_row.addWidget(self.chk_auto, 2, 1)
+        chk_row.addWidget(self.chk_ai, 3, 0)
         form.body.addLayout(chk_row)
+
+        adv = QGridLayout()
+        adv.setHorizontalSpacing(10)
+        adv.addWidget(QLabel("滚动次数"), 0, 0)
+        self.lazy_spin = QSpinBox()
+        self.lazy_spin.setRange(0, 60)
+        self.lazy_spin.setValue(int(self.config.get("lazy_scroll") or 6))
+        self.lazy_spin.setToolTip("懒加载：向下滚动的次数")
+        adv.addWidget(self.lazy_spin, 0, 1)
+        adv.addWidget(QLabel("渲染等待"), 0, 2)
+        self.wait_spin = QSpinBox()
+        self.wait_spin.setRange(0, 10000)
+        self.wait_spin.setSingleStep(200)
+        self.wait_spin.setSuffix(" ms")
+        self.wait_spin.setValue(int(self.config.get("render_wait") or 1200))
+        adv.addWidget(self.wait_spin, 0, 3)
+        adv.addWidget(QLabel("无限轮次"), 1, 0)
+        self.round_spin = QSpinBox()
+        self.round_spin.setRange(1, 60)
+        self.round_spin.setValue(int(self.config.get("infinite_rounds") or 12))
+        adv.addWidget(self.round_spin, 1, 1)
+        form.body.addLayout(adv)
         left_lay.addWidget(form)
 
         filt = Card("图片筛选")
@@ -191,7 +240,14 @@ class CrawlPage(Page):
         btn_row.addWidget(self.btn_stop)
         left_lay.addLayout(btn_row)
         left_lay.addStretch(1)
-        root.addWidget(left)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QFrame.NoFrame)
+        left_scroll.setFixedWidth(452)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left_scroll.setStyleSheet("QScrollArea{background:transparent;border:none;} QScrollArea > QWidget > QWidget{background:transparent;}")
+        left_scroll.setWidget(left)
+        root.addWidget(left_scroll)
 
         # ================= 右侧结果 =================
         right = QWidget()
@@ -214,7 +270,8 @@ class CrawlPage(Page):
         self.badge = QLabel("未开始")
         result_card.add_header_widget(self.badge)
         self.badge.setStyleSheet(
-            f"background:#242b38;color:{COLORS['text_sub']};border-radius:9px;padding:2px 10px;font-size:11px;"
+            f"background:{tint(COLORS['text_sub'], 0.14)};color:{COLORS['text_sub']};"
+            "border-radius:9px;padding:2px 10px;font-size:11px;"
         )
         btn_open_dir = ghost_button("下载目录", "folder")
         btn_open_dir.clicked.connect(lambda: open_path(self.dir_edit.text()))
@@ -239,9 +296,11 @@ class CrawlPage(Page):
         result_card.body.addWidget(self.table, 1)
         self.empty_hint = QLabel("尚未开始采集\n填写网址后点击「开始采集」，解析到的图片会实时出现在这里")
         self.empty_hint.setAlignment(Qt.AlignCenter)
+        self.empty_hint.setWordWrap(True)
         self.empty_hint.setStyleSheet(f"color:{COLORS['text_dim']}; background:transparent; font-size:13px;")
         self.empty_hint.setParent(self.table.viewport())
         self.empty_hint.setGeometry(0, 40, 600, 120)
+        self.empty_hint.show()
         right_lay.addWidget(result_card, 1)
 
         log_card = Card("运行日志")
@@ -251,7 +310,7 @@ class CrawlPage(Page):
         self.log_view.setFixedHeight(120)
         self.log_view.setStyleSheet(
             f"background:{COLORS['bg_alt']};border:1px solid {COLORS['border']};border-radius:8px;"
-            "font-size:12px;color:#9aa6ba;"
+            f"font-size:12px;color:{COLORS['text_sub']};"
         )
         log_card.body.addWidget(self.log_view)
         right_lay.addWidget(log_card)
@@ -265,6 +324,7 @@ class CrawlPage(Page):
         self._refresh = QTimer(self)
         self._refresh.timeout.connect(self.reload_images)
         self._refresh.start(1500)
+        self.refresh_rules()
 
     # ---------- 表单 ----------
     def open_in_browser(self) -> None:
@@ -292,12 +352,68 @@ class CrawlPage(Page):
             "same_domain": self.chk_same.isChecked(),
             "pagination": self.chk_page.isChecked(),
             "render_js": self.chk_js.isChecked(),
+            "lazy_scroll": self.lazy_spin.value() if self.chk_lazy.isChecked() else 0,
+            "infinite_scroll": self.chk_infinite.isChecked(),
+            "infinite_rounds": self.round_spin.value(),
+            "render_wait": self.wait_spin.value(),
+            "ai_auto": self.chk_ai.isChecked(),
             "formats": formats,
             "min_width": self.min_w.value(),
             "min_height": self.min_h.value(),
             "min_size_kb": self.min_kb.value(),
             "keyword": self.keyword.text().strip(),
         }
+
+    # ---------- 规则 ----------
+    def refresh_rules(self) -> None:
+        current = self.rule_combo.currentData()
+        self.rule_combo.blockSignals(True)
+        self.rule_combo.clear()
+        self.rule_combo.addItem("不使用规则（自动分析网页结构）", -1)
+        for rule in db.list_rules():
+            self.rule_combo.addItem(rule["name"], rule["id"])
+        idx = self.rule_combo.findData(current if current is not None else -1)
+        self.rule_combo.setCurrentIndex(max(0, idx))
+        self.rule_combo.blockSignals(False)
+
+    def apply_rule(self) -> None:
+        rid = self.rule_combo.currentData()
+        if rid in (-1, None):
+            return
+        rule = next((r for r in db.list_rules() if r["id"] == rid), None)
+        if not rule:
+            return
+        cfg = rule.get("config") or {}
+        self.depth_spin.setValue(int(cfg.get("depth", self.depth_spin.value())))
+        self.max_pages.setValue(int(cfg.get("max_pages", self.max_pages.value())))
+        self.chk_js.setChecked(bool(cfg.get("render_js", self.chk_js.isChecked())))
+        self.chk_lazy.setChecked(bool(cfg.get("lazy_scroll", 1)))
+        self.chk_infinite.setChecked(bool(cfg.get("infinite_scroll", False)))
+        self.chk_page.setChecked(bool(cfg.get("pagination", True)))
+        if "lazy_scroll" in cfg:
+            self.lazy_spin.setValue(int(cfg["lazy_scroll"]))
+        toast(self, f"已载入规则「{rule['name']}」", "info")
+
+    def save_as_rule(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        from urllib.parse import urlparse
+
+        lines = [l.strip() for l in self.url_input.toPlainText().splitlines() if l.strip()]
+        host = ""
+        if lines:
+            url = normalize_url_input(lines[0])
+            host = urlparse(url).netloc if url else ""
+        name, ok = QInputDialog.getText(self, "保存采集规则", "规则名称：", text=host or "新规则")
+        if not ok or not name.strip():
+            return
+        cfg = self.collect_settings()
+        cfg.pop("keyword", None)
+        db.add_rule(name.strip(), host, cfg)
+        self.refresh_rules()
+        idx = self.rule_combo.findText(name.strip())
+        if idx >= 0:
+            self.rule_combo.setCurrentIndex(idx)
+        toast(self, f"规则「{name.strip()}」已保存，可在网站规则库中管理", "success")
 
     def start(self) -> None:
         raw_lines = [l.strip() for l in self.url_input.toPlainText().splitlines() if l.strip()]
@@ -313,6 +429,14 @@ class CrawlPage(Page):
             urls.append(u)
         settings = self.config.as_dict()
         settings.update(self.collect_settings())
+        rid = self.rule_combo.currentData()
+        if rid in (-1, None):
+            rule = db.match_rule(urls[0]) if urls else None
+        else:
+            rule = db.get_rule(int(rid))
+        if rule:
+            settings["rule"] = rule.get("config") or {}
+            db.touch_rule(rule["id"])
         if not settings.get("formats"):
             toast(self, "请至少勾选一种图片格式", "warn")
             return
@@ -337,7 +461,7 @@ class CrawlPage(Page):
         self.s_images.set_value("0")
         self.s_done.set_value("0")
         self.s_fail.set_value("0")
-        self.set_badge("采集中", COLORS["accent"], "#1b2b46")
+        self.set_badge("采集中", COLORS["accent"])
         self.btn_start.setEnabled(False)
         self.btn_pause.setEnabled(True)
         self.btn_stop.setEnabled(True)
@@ -367,13 +491,14 @@ class CrawlPage(Page):
         self.btn_pause.setEnabled(False)
         self.btn_stop.setEnabled(False)
         self.btn_pause.setText("暂停")
-        self.set_badge("已停止", COLORS["text_sub"], "#242b38")
+        self.set_badge("已停止", COLORS["text_sub"])
 
     # ---------- 事件 ----------
-    def set_badge(self, text: str, color: str, bg: str) -> None:
+    def set_badge(self, text: str, color: str) -> None:
         self.badge.setText(text)
         self.badge.setStyleSheet(
-            f"background:{bg};color:{color};border-radius:9px;padding:2px 10px;font-size:11px;font-weight:600;"
+            f"background:{tint(color, 0.18)};color:{color};border-radius:9px;"
+            "padding:2px 10px;font-size:11px;font-weight:600;"
         )
 
     def on_log(self, task_id: int, level: str, message: str) -> None:
@@ -387,12 +512,12 @@ class CrawlPage(Page):
         if task_id != self.task_id:
             return
         mapping = {
-            "crawling": ("采集中", COLORS["accent"], "#1b2b46"),
-            "downloading": ("下载中", COLORS["cyan"], "#12333a"),
-            "paused": ("已暂停", COLORS["warn"], "#3a2f18"),
-            "done": ("已完成", COLORS["success"], "#163227"),
-            "stopped": ("已停止", COLORS["text_sub"], "#242b38"),
-            "error": ("出错", COLORS["danger"], "#3a1f22"),
+            "crawling": ("采集中", COLORS["accent"]),
+            "downloading": ("下载中", COLORS["cyan"]),
+            "paused": ("已暂停", COLORS["warn"]),
+            "done": ("已完成", COLORS["success"]),
+            "stopped": ("已停止", COLORS["text_sub"]),
+            "error": ("出错", COLORS["danger"]),
         }
         if status in mapping:
             self.set_badge(*mapping[status])

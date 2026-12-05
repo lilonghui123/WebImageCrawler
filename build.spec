@@ -1,6 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：Web 图片爬虫管理器 V1.0（含 QtWebEngine 内置浏览器）。"""
+"""PyInstaller 打包配置：Web 图片爬虫管理器 V2.0（QtWebEngine + Playwright + OpenCV）。"""
 from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_all
 
 BASE = Path(SPECPATH)
 SRC = BASE / "src"
@@ -18,18 +20,34 @@ hiddenimports = [
     "lxml",
     "lxml.etree",
     "lxml._elementpath",
+    "cv2",
+    "socks",
+    "playwright",
+    "playwright.sync_api",
+    "playwright._impl._driver",
 ]
+
+pw_datas, pw_binaries, pw_hidden = collect_all("playwright")
+hiddenimports += pw_hidden
+
+datas = list(pw_datas)
+binaries = list(pw_binaries)
+
+# 随程序分发的 Chromium 无头内核（可选：存在 build_assets/browsers 时才打入）
+_browsers = BASE / "build_assets" / "browsers"
+if _browsers.is_dir():
+    datas.append((str(_browsers), "browsers"))
 
 a = Analysis(
     [str(SRC / "main.py")],
     pathex=[str(SRC)],
-    binaries=[],
-    datas=[],
+    binaries=binaries,
+    datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "numpy", "pandas", "scipy", "PyQt5", "PyQt6"],
+    excludes=["tkinter", "matplotlib", "pandas", "scipy", "PyQt5", "PyQt6"],
     noarchive=False,
 )
 
