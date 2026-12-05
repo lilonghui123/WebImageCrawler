@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 构建产物与体积较大的二进制
+build/
+dist/
+*.spec.bak
+
+# 交付目录中的可执行文件与压缩包（通过 GitHub Release 分发）
+versions/*/exe/
+versions/*/*.exe
+versions/*/*.zip
+versions/*/src/
+versions/*/screenshots/
+
+# 测试临时文件
+tests/out/
+tests/site/**/*.tmp
+
+# 日志与本地配置
+*.log
+*.log.err
+.DS_Store
+Thumbs.db
