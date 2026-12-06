@@ -1,12 +1,16 @@
-# Web 图片爬虫管理器 V3.0.1 旗舰版
+# Web 图片爬虫管理器 V3.1.0 旗舰版
 
-Windows 10/11 桌面端网页图片采集与图片资产管理软件。基于 Python + PySide6 构建，集成 Playwright 动态渲染、QtWebEngine 内置 Bing 浏览器、OpenCV 视觉分析、SQLite 数据层与多线程下载队列。所有采集、识别、下载均为真实执行，界面中不存在演示用假按钮或模拟数据。
+**English Overview** — Web Image Crawler Manager V3.1.0 is a Windows 10/11 desktop application for real webpage image extraction and local image asset management. It combines Python + PySide6, Playwright rendering, an embedded Microsoft Edge WebView2 browser center, OpenCV analysis, SQLite storage and multi-threaded downloads. Every extraction, classification and download is real; there are no mock buttons or demo data. The UI follows the Windows light/dark theme and keeps the previous version's bilingual documentation. All V1/V2/V3 data is migrated automatically.
 
-> V3.0.1 在 V1/V2 的同一项目、同一数据库上升级，保留全部旧功能，并自动迁移旧数据（任务、图片、设置、规则、统计）。
+**中文简介** — Windows 10/11 桌面端网页图片采集与图片资产管理软件。V3.1.0 在 V3.0 同一项目、同一数据库上升级，新增完整的 Microsoft Edge WebView2 浏览器中心，保留原有全部功能，并自动迁移旧任务、图片、设置、规则与统计。
+
+Windows 10/11 桌面端网页图片采集与图片资产管理软件。基于 Python + PySide6 构建，集成 Playwright 动态渲染、Microsoft Edge WebView2 浏览器中心、OpenCV 视觉分析、SQLite 数据层与多线程下载队列。所有采集、识别、下载均为真实执行，界面中不存在演示用假按钮或模拟数据。
+
+> V3.1.0 在 V1/V2/V3.0 的同一项目、同一数据库上升级，保留全部旧功能，并自动迁移旧数据（任务、图片、设置、规则、统计）。
 
 ![首页仪表盘](screenshots/page_0.png)
 
-## 一、V3.0.1 核心功能
+## 一、V3.1.0 核心功能
 
 ### 1. AI 网页结构识别（高清图片识别）
 
@@ -61,15 +65,19 @@ Windows 10/11 桌面端网页图片采集与图片资产管理软件。基于 Py
 
 ![自动化工作流](screenshots/page_7.png)
 
-### 7. 内置 Bing 浏览器
+### 7. Edge 浏览器中心（Microsoft Edge WebView2）
 
-- 入口位于**左侧导航底部的「Bing 浏览器」**，不占用顶部工具栏
-- QtWebEngine 内核，地址栏输入网址直接访问，输入关键词直接走 Bing 搜索
-- 保留 V2 的渲染后 DOM 提图：图片、懒加载、`srcset`、背景图、`og:image`
-- 提取后可创建下载任务，也可勾选「提取后自动下载」
-- Cookie 与下载目录沿用全局配置
+- 入口位于**左侧导航底部的「内置 Edge 浏览器」**，不占用顶部工具栏
+- 采用官方 Microsoft Edge WebView2（Chromium）SDK，支持 HTML5 / CSS3 / JavaScript / HTTPS / Cookie / Session / 缓存 / 本地存储 / 动态网页 / 文件下载 / 弹窗
+- 完整浏览器操作：多标签页、新建/关闭/切换/拖动排序、标签右键菜单、关闭其他标签、恢复最近关闭、后退/前进/刷新/主页/地址栏/Bing 搜索/收藏/下载/设置/全屏
+- 独立浏览器配置文件：Cookie、登录态、历史、收藏、缓存、网站权限与下载记录；支持默认/多配置文件、新建/删除、清理浏览数据、隐私会话
+- 与爬虫深度集成：一键采集当前网页图片、自动识别原图/懒加载/动态加载、显示缩略图并勾选、发送到图片下载管理器；右键菜单支持采集整页、下载当前图片、下载全部、查看地址/信息、发送到图片资源库
+- 内置下载中心：文件名、大小、进度、速度、暂停/继续、取消、打开目录、下载记录与自动归档
+- 支持 Evergreen Runtime 自动检测与官方安装引导，也支持通过 `webview2_fixed_runtime` 配置固定版本 Runtime 离线部署
+- 浏览器与爬虫通过本机标准输入输出 JSON 事件通信；不导出、不记录密码或 Cookie 明文；采集仅使用用户当前授权会话
+- 不使用 QtWebEngine 冒充 Edge，也不把 WebView2 Runtime 宣称为完整独立 Edge 应用
 
-![Bing 内置浏览器](screenshots/page_12.png)
+![Edge 浏览器中心](screenshots/page_12.png)
 
 ### 8. 网络监控
 
@@ -87,7 +95,7 @@ Windows 10/11 桌面端网页图片采集与图片资产管理软件。基于 Py
 
 ### 10. 十二页深色 UI
 
-首页仪表盘、智能网页采集、高清图片识别、AI 图片中心、图片搜索、图片资源库、下载管理器、自动化工作流、网站规则管理、网络监控、数据统计、系统设置；另有 Bing 浏览器、批量下载、批量管理、历史记录、关于五个辅助页。支持深色 / 浅色 / 跟随系统即时切换。
+首页仪表盘、智能网页采集、高清图片识别、AI 图片中心、图片搜索、图片资源库、下载管理器、自动化工作流、网站规则管理、网络监控、数据统计、系统设置；另有内置 Edge 浏览器、批量下载、批量管理、历史记录、关于五个辅助页。支持深色 / 浅色 / 跟随系统即时切换。
 
 ### 11. 插件接口
 
@@ -104,11 +112,13 @@ Windows 10/11 桌面端网页图片采集与图片资产管理软件。基于 Py
 
 ### 安装版（推荐）
 
-双击 `WebImageCrawler_Setup_v3.0.1.exe`。默认安装到 `D:\Web图片爬虫管理器`（无 D 盘时安装到用户目录），自动创建开始菜单与桌面快捷方式，自带 Playwright Chromium 内核。
+双击 `WebImageCrawler_Setup_v3.1.0.exe`。默认安装到 `D:\Web图片爬虫管理器`（无 D 盘时安装到用户目录），自动创建开始菜单与桌面快捷方式，自带 Playwright Chromium 内核。
+
+Edge 浏览器中心使用系统 Microsoft Edge WebView2 Runtime（Windows 11 自带）。缺失时宿主会给出微软官方安装入口；离线部署可配置固定版本 Runtime 目录。
 
 ### 便携版
 
-解压 `WebImageCrawler_Portable_v3.0.1.zip`，双击 `WebImageCrawler.exe`，不写注册表。
+解压 `WebImageCrawler_Portable_v3.1.0.zip`，双击 `WebImageCrawler.exe`，不写注册表。
 
 ### 源码运行
 
@@ -127,7 +137,7 @@ python src\main.py
 | 配置 | `%APPDATA%\WebImageCrawler\config.json` |
 | 数据库 | `%APPDATA%\WebImageCrawler\crawler.db` |
 | 日志 | `%APPDATA%\WebImageCrawler\logs\app.log` |
-| WebEngine | `%APPDATA%\WebImageCrawler\webengine\` |
+| WebView2 | `%APPDATA%\WebImageCrawler\webview2\` |
 
 V1/V2 用户无需手动操作，首次启动 V3 自动升级数据库。需要单独迁移时：
 
@@ -146,7 +156,7 @@ python tests\test_analysis.py
 python tests\test_v2_ui.py
 ```
 
-测试与发布说明见 `docs/V3.0_测试报告.md`。
+测试与发布说明见 `docs/V3.1.0_测试报告.md`。
 
 ## 五、使用边界
 

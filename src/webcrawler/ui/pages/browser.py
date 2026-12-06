@@ -1,22 +1,30 @@
-"""内置 Bing 浏览器：QtWebEngine 渲染真实网页，地址栏可直接 Bing 搜索并从 DOM 提取图片。"""
+"""Edge 浏览器中心：Microsoft Edge WebView2（Chromium）完整浏览器 + 图片采集。
+
+浏览器标签页、地址栏、配置文件、下载中心、右键菜单和右侧图片面板由随程序分发的
+WebViewBrowserHost.exe（.NET 8 + 官方 WebView2 SDK）提供；Qt 负责页面容器、状态栏
+和与爬虫下载管理器的安全 IPC。图片提取使用 WebView2 的 ExecuteScriptAsync，
+不使用 QtWebEngine，也不会把 WebView2 Runtime 宣称为完整独立 Edge 应用。
+"""
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtCore import QProcess, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
-    QProgressBar,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -24,68 +32,10 @@ from PySide6.QtWidgets import (
 from ...config import Config, data_dir
 from ...db import db
 from ...services.task_manager import TaskManager
-from .. import icons
 from ..theme import COLORS
 from ..utils import normalize_url_input
-from ..widgets import IconButton, PageHeader, ghost_button, primary_button, toast
+from ..widgets import PageHeader, ghost_button, primary_button, toast
 from .base import Page
-
-try:
-    from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
-    from PySide6.QtWebEngineWidgets import QWebEngineView
-
-    WEBENGINE_AVAILABLE = True
-except Exception:  # pragma: no cover
-    WEBENGINE_AVAILABLE = False
-    QWebEngineView = None  # type: ignore
-    QWebEnginePage = None  # type: ignore
-    QWebEngineProfile = None  # type: ignore
-
-
-EXTRACT_JS = r"""
-(function () {
-  const urls = new Set();
-  const add = (u) => {
-    if (!u) return;
-    u = String(u).trim();
-    if (!u || u.startsWith('data:') || u.startsWith('blob:') || u.startsWith('javascript:')) return;
-    try { urls.add(new URL(u, document.baseURI).href); } catch (e) {}
-  };
-  const parseSet = (v) => {
-    if (!v) return;
-    v.split(',').forEach((part) => {
-      const bits = part.trim().split(/\s+/);
-      if (bits[0]) add(bits[0]);
-    });
-  };
-  document.querySelectorAll('img').forEach((img) => {
-    add(img.currentSrc);
-    add(img.getAttribute('src'));
-    ['data-src', 'data-original', 'data-lazy-src', 'data-lazy', 'data-echo', 'data-url',
-     'data-image', 'data-actualsrc', 'data-original-src', 'data-hi-res-src', 'data-large-src']
-      .forEach((a) => add(img.getAttribute(a)));
-    parseSet(img.getAttribute('srcset'));
-    parseSet(img.getAttribute('data-srcset'));
-  });
-  document.querySelectorAll('source').forEach((s) => {
-    parseSet(s.getAttribute('srcset'));
-    add(s.getAttribute('src'));
-  });
-  document.querySelectorAll('meta[property="og:image"], meta[name="twitter:image"]')
-    .forEach((m) => add(m.getAttribute('content')));
-  let scanned = 0;
-  const all = document.querySelectorAll('*');
-  for (const el of all) {
-    if (scanned++ > 4000) break;
-    const bg = window.getComputedStyle(el).backgroundImage;
-    if (bg && bg !== 'none' && bg.indexOf('url(') >= 0) {
-      const matches = bg.match(/url\((['"]?)([^'")]+)\1\)/g) || [];
-      matches.forEach((m) => add(m.replace(/^url\(['"]?/, '').replace(/['"]?\)$/, '')));
-    }
-  }
-  return JSON.stringify(Array.from(urls));
-})()
-"""
 
 
 BING_HOME = "https://cn.bing.com/?mkt=zh-CN"
@@ -111,24 +61,62 @@ def bing_target(text: str) -> str:
     return BING_SEARCH.format(query=urllib.parse.quote(raw))
 
 
+def webview_host_path() -> Optional[Path]:
+    """定位 WebViewBrowserHost.exe：打包后在 _MEIPASS/webview，开发时在 webview_browser/publish。"""
+    candidates: List[Path] = []
+    base = Path(getattr(sys, "_MEIPASS", "")) if getattr(sys, "_MEIPASS", "") else None
+    if base:
+        candidates += [base / "webview" / "WebViewBrowserHost.exe", base / "WebViewBrowserHost.exe"]
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidates.append(parent / "webview_browser" / "publish" / "WebViewBrowserHost.exe")
+        candidates.append(parent / "webview_browser" / "bin" / "Release" / "net8.0-windows" / "win-x64" / "WebViewBrowserHost.exe")
+        if parent.name == "src":
+            break
+    candidates.append(Path.cwd() / "webview_browser" / "publish" / "WebViewBrowserHost.exe")
+    fixed = Path(r"D:\网页爬虫图片\webview_browser\publish\WebViewBrowserHost.exe")
+    candidates.append(fixed)
+    for path in candidates:
+        try:
+            if path.is_file():
+                return path
+        except OSError:
+            continue
+    return None
+
+
 class BrowserPage(Page):
     extract_done = Signal(int, int, bool)   # task_id, count, auto_download
+
     def __init__(self, config: Config, manager: TaskManager, parent=None) -> None:
         super().__init__(parent)
         self.config = config
         self.manager = manager
-        self.view: Optional[QWebEngineView] = None
-        self._pending_auto = False
-        self._is_home = True
+        self.view = None  # 兼容旧调用方；本页不再使用 QtWebEngine
+        self._host_path = webview_host_path()
+        self._proc: Optional[QProcess] = None
+        self._started = False
+        self._ready = False
+        self._failed = False
+        self._started_at = 0.0
+        self._pending_url = ""
+        self._page_url = ""
+        self._page_title = ""
+        self._stdout_buf = ""
         self._last_task_id: Optional[int] = None
         self._last_page = ""
+        self._pending_auto = False
+        self._use_webview = self._host_path is not None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(10)
 
-        header = PageHeader("Bing 内置浏览器", "QtWebEngine + Bing 内核：地址栏直接搜索或访问网页，所见即所得提取真实图片")
-        self.btn_extract = ghost_button("提取图片", "image")
+        header = PageHeader(
+            "Edge 浏览器中心",
+            "Microsoft Edge WebView2（Chromium）完整浏览器：多标签、登录态、下载中心与网页图片采集",
+        )
+        self.btn_extract = ghost_button("提取到右侧面板", "image")
         self.btn_extract.clicked.connect(lambda: self.extract(auto=False))
         self.btn_extract_dl = primary_button("提取并下载", "download")
         self.btn_extract_dl.clicked.connect(lambda: self.extract(auto=True))
@@ -136,57 +124,6 @@ class BrowserPage(Page):
         header.add_action(self.btn_extract_dl)
         root.addWidget(header)
 
-        # 地址栏
-        bar = QFrame()
-        bar.setObjectName("Card")
-        bar.setStyleSheet(
-            f"#Card{{background:{COLORS['card']};border:1px solid {COLORS['border']};border-radius:10px;}}"
-        )
-        bar_lay = QHBoxLayout(bar)
-        bar_lay.setContentsMargins(8, 6, 10, 6)
-        bar_lay.setSpacing(4)
-
-        self.btn_back = IconButton("back", "后退")
-        self.btn_back.clicked.connect(self.go_back)
-        self.btn_forward = IconButton("forward", "前进")
-        self.btn_forward.clicked.connect(self.go_forward)
-        self.btn_reload = IconButton("refresh", "刷新")
-        self.btn_reload.clicked.connect(self.reload_page)
-        self.btn_home = IconButton("home", "Bing 首页")
-        self.btn_home.clicked.connect(self.load_home)
-        for b in (self.btn_back, self.btn_forward, self.btn_reload, self.btn_home):
-            bar_lay.addWidget(b)
-
-        self.url_edit = QLineEdit()
-        self.url_edit.setObjectName("Search")
-        self.url_edit.setPlaceholderText("Bing 搜索：输入关键词并回车；或输入网址，例如 https://example.com/gallery")
-        self.url_edit.returnPressed.connect(self.navigate)
-        self.url_edit.setMinimumHeight(34)
-        bar_lay.addWidget(self.url_edit, 1)
-
-        self.btn_go = primary_button("搜索 / 访问", "external")
-        self.btn_go.setFixedHeight(34)
-        self.btn_go.clicked.connect(self.navigate)
-        bar_lay.addWidget(self.btn_go)
-
-        self.chk_auto = QCheckBox("提取后自动下载")
-        bar_lay.addWidget(self.chk_auto)
-        root.addWidget(bar)
-
-        # 加载进度
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.setFixedHeight(3)
-        self.progress.setTextVisible(False)
-        self.progress.setStyleSheet(
-            "QProgressBar{background:transparent;border:none;border-radius:0px;}"
-            f"QProgressBar::chunk{{background:{COLORS['accent']};border-radius:0px;}}"
-        )
-        self.progress.hide()
-        root.addWidget(self.progress)
-
-        # 浏览器视图
         self.container = QFrame()
         self.container.setObjectName("Card")
         self.container.setStyleSheet(
@@ -195,185 +132,283 @@ class BrowserPage(Page):
         cont_lay = QVBoxLayout(self.container)
         cont_lay.setContentsMargins(1, 1, 1, 1)
         cont_lay.setSpacing(0)
+        self._cont_lay = cont_lay
 
-        if WEBENGINE_AVAILABLE:
-            self.view = QWebEngineView()
-            profile = QWebEngineProfile.defaultProfile()
-            profile.setHttpUserAgent(str(config.get("user_agent")))
-            profile.setPersistentCookiesPolicy(QWebEngineProfile.ForcePersistentCookies)
-            try:
-                profile.setCachePath(str(data_dir() / "webengine" / "cache"))
-                profile.setPersistentStoragePath(str(data_dir() / "webengine" / "storage"))
-            except Exception:
-                pass
-            page = self.view.page()
-            page.setBackgroundColor(QColor(COLORS["bg_alt"]))
-            settings = page.settings()
-            settings.setAttribute(QWebEngineSettings.JavascriptEnabled, True)
-            settings.setAttribute(QWebEngineSettings.LocalStorageEnabled, True)
-            settings.setAttribute(QWebEngineSettings.ScrollAnimatorEnabled, True)
-            settings.setAttribute(QWebEngineSettings.PlaybackRequiresUserGesture, False)
-            page.profile().downloadRequested.connect(self._on_download_requested)
-            self.view.loadFinished.connect(self._on_loaded)
-            self.view.loadProgress.connect(self._on_progress)
-            self.view.urlChanged.connect(self._on_url_changed)
-            self.view.titleChanged.connect(lambda *_: self._update_status())
-            cont_lay.addWidget(self.view)
-        else:
-            hint = QLabel("内置浏览器组件（QtWebEngine）未安装，无法使用网页预览与渲染提取。")
-            hint.setAlignment(Qt.AlignCenter)
-            hint.setObjectName("Muted")
-            cont_lay.addWidget(hint)
-            self.btn_extract.setEnabled(False)
-            self.btn_extract_dl.setEnabled(False)
+        self.host_widget = QWidget(self.container)
+        self.host_widget.setObjectName("WebView2Host")
+        self.host_widget.setStyleSheet("background:#121418;")
+        self.host_widget.setAttribute(Qt.WA_NativeWindow, True)
+        self.host_widget.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.host_widget.setAttribute(Qt.WA_DontCreateNativeAncestors, False)
+        self.host_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.host_widget.setMinimumSize(480, 320)
+        cont_lay.addWidget(self.host_widget)
         root.addWidget(self.container, 1)
 
-        # 状态条
         footer = QHBoxLayout()
         footer.setSpacing(10)
         self.status_dot = QLabel("●")
         self.status_dot.setStyleSheet(f"color:{COLORS['text_dim']}; font-size:10px;")
         footer.addWidget(self.status_dot)
-        self.status_label = QLabel("就绪 · 输入网址开始浏览")
+        self.status_label = QLabel("正在启动 Edge WebView2 浏览器…")
         self.status_label.setObjectName("Dim")
         footer.addWidget(self.status_label, 1)
-        self.hint_label = QLabel("提示：可先用浏览器确认图片，再一键提取下载")
+        self.hint_label = QLabel("标签页 / 地址栏 / 下载中心 / 右键图片菜单均在浏览器内")
         self.hint_label.setObjectName("Dim")
         footer.addWidget(self.hint_label)
         root.addLayout(footer)
 
-        if self.view is not None:
-            self.load_home()
+        self._poll = QTimer(self)
+        self._poll.setInterval(1200)
+        self._poll.timeout.connect(self._poll_status)
 
-    # ---------- 导航 ----------
-    def load_home(self) -> None:
-        if self.view is None:
-            return
-        self._is_home = False
-        self.url_edit.setText(BING_HOME)
-        self.view.setUrl(QUrl(BING_HOME))
-        self.status_label.setText("正在打开 Bing 首页 …")
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.shutdown)
+        if not self._use_webview:
+            self._show_missing_host()
 
-    def navigate(self) -> None:
-        if self.view is None:
-            return
-        target = bing_target(self.url_edit.text())
-        if not target:
-            toast(self, "请输入关键词或网址", "warn")
-            return
-        self._is_home = False
-        self.url_edit.setText(target)
-        self.view.setUrl(QUrl(target))
-        if "bing.com/search" in target:
-            self.status_label.setText(f"Bing 搜索中：{self.url_edit.text()}")
-        else:
-            self.status_label.setText(f"正在加载 {target} …")
-
-    def open_url(self, url: str) -> None:
-        self.url_edit.setText(url)
-        self.navigate()
-
-    def go_back(self) -> None:
-        if self.view and self.view.history().canGoBack():
-            self.view.back()
-
-    def go_forward(self) -> None:
-        if self.view and self.view.history().canGoForward():
-            self.view.forward()
-
-    def reload_page(self) -> None:
-        if self.view:
-            self.view.reload()
-
-    # ---------- 事件 ----------
-    def _on_progress(self, value: int) -> None:
-        if value <= 0 or value >= 100:
-            self.progress.hide()
-        else:
-            self.progress.show()
-            self.progress.setValue(value)
-
-    def _on_url_changed(self, url: QUrl) -> None:
-        if url.toString() and url.toString() != "about:blank":
-            self.url_edit.setText(url.toString())
-
-    def _on_loaded(self, ok: bool) -> None:
-        self.progress.hide()
-        self.progress.setValue(100)
-        self.btn_back.setEnabled(bool(self.view and self.view.history().canGoBack()))
-        self.btn_forward.setEnabled(bool(self.view and self.view.history().canGoForward()))
-        if ok:
-            self.status_dot.setStyleSheet(f"color:{COLORS['success']}; font-size:10px;")
-            self.status_label.setText("加载完成 · 可直接提取页面图片")
-            self._update_status()
-        else:
-            self.status_dot.setStyleSheet(f"color:{COLORS['danger']}; font-size:10px;")
-            self.status_label.setText("页面加载失败：请检查网址、网络或代理设置")
-
-    def _update_status(self) -> None:
-        if self.view is None:
-            return
-        title = (self.view.title() or "").strip()
-        host = urllib.parse.urlsplit(self.view.url().toString()).netloc
-        if title:
-            self.status_label.setText(f"加载完成 · {title[:60]}  ·  {host}")
-
-    def _on_download_requested(self, item) -> None:
-        item.cancel()
-        toast(self, "浏览器内不支持直接下载附件，请用「提取图片」保存网页图片", "info")
-
-    # ---------- 提取 ----------
-    def extract(self, auto: bool = False) -> None:
-        if self.view is None:
-            return
-        if self._is_home or self.view.url().toString() in ("", "about:blank"):
-            toast(self, "请先打开一个网页", "warn")
-            return
-        self._pending_auto = auto or self.chk_auto.isChecked()
+    # ---------- 宿主生命周期 ----------
+    def _show_missing_host(self) -> None:
+        self.status_dot.setStyleSheet(f"color:{COLORS['danger']}; font-size:10px;")
+        self.status_label.setText("未找到 WebViewBrowserHost.exe，请重新安装或重新打包")
         self.btn_extract.setEnabled(False)
         self.btn_extract_dl.setEnabled(False)
-        self.status_label.setText("正在从渲染后的页面提取图片…")
-        self.view.page().runJavaScript(EXTRACT_JS, 0, self._on_extracted)
+        label = QLabel(
+            "缺少 Edge WebView2 浏览器宿主组件。\n"
+            "本程序不会回退到 QtWebEngine；请使用安装包修复安装，或确认 webview_browser\\publish 目录存在。"
+        )
+        label.setAlignment(Qt.AlignCenter)
+        label.setObjectName("Muted")
+        label.setWordWrap(True)
+        self._cont_lay.addWidget(label)
 
-    def _on_extracted(self, result: Any) -> None:
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._use_webview and not self._started:
+            QTimer.singleShot(120, self._start_host)
+
+    def _start_host(self) -> None:
+        if self._started or self._host_path is None:
+            return
+        self._started = True
+        self._started_at = time.time()
+        hwnd = int(self.host_widget.winId())
+        target = self._pending_url or BING_HOME
+        profile = str(self.config.get("browser_profile") or "Default")
+        args = [
+            "--parent-hwnd", str(hwnd),
+            "--url", target,
+            "--data-dir", str(data_dir() / "webview2"),
+            "--profile", profile,
+        ]
+        fixed = str(self.config.get("webview2_fixed_runtime") or "").strip()
+        if fixed and Path(fixed).is_dir():
+            args += ["--fixed-runtime", fixed]
+        if str(self.config.get("browser_incognito") or "").lower() in ("1", "true", "yes"):
+            args.append("--incognito")
+
+        proc = QProcess(self)
+        proc.setProgram(str(self._host_path))
+        proc.setArguments(args)
+        proc.setProcessChannelMode(QProcess.SeparateChannels)
+        proc.readyReadStandardOutput.connect(self._read_stdout)
+        proc.readyReadStandardError.connect(self._read_stderr)
+        proc.started.connect(lambda: self.status_label.setText("WebView2 正在初始化…"))
+        proc.errorOccurred.connect(self._on_host_error)
+        proc.finished.connect(self._on_host_finished)
+        self._proc = proc
+        self.status_label.setText("正在启动 Microsoft Edge WebView2 …")
+        self.status_dot.setStyleSheet(f"color:{COLORS['warn']}; font-size:10px;")
+        proc.start()
+        if not proc.waitForStarted(5000):
+            self._on_host_error()
+            return
+        self._poll.start()
+
+    def _on_host_error(self, *_args) -> None:
+        if self._ready:
+            return
+        self._failed = True
+        msg = self._proc.errorString() if self._proc else "无法启动"
+        self.status_dot.setStyleSheet(f"color:{COLORS['danger']}; font-size:10px;")
+        self.status_label.setText(f"浏览器宿主启动失败：{msg}")
+        toast(self, f"Edge WebView2 启动失败：{msg}", "error")
+
+    def _on_host_finished(self, *_args) -> None:
+        self._ready = False
+        self._poll.stop()
+        if not self._failed:
+            self.status_dot.setStyleSheet(f"color:{COLORS['text_dim']}; font-size:10px;")
+            self.status_label.setText("Edge 浏览器已关闭 · 重新进入本页可再次启动")
+
+    def _poll_status(self) -> None:
+        if self._ready or self._failed:
+            return
+        if self._proc is None or self._proc.state() == QProcess.NotRunning:
+            return
+        if time.time() - self._started_at > 30:
+            self._failed = True
+            self.status_dot.setStyleSheet(f"color:{COLORS['danger']}; font-size:10px;")
+            self.status_label.setText("WebView2 初始化超时，请检查 Runtime 或重新进入本页")
+            self._poll.stop()
+
+    # ---------- IPC ----------
+    def _send(self, payload: Dict[str, Any]) -> bool:
+        if self._proc is None or self._proc.state() == QProcess.NotRunning:
+            return False
+        try:
+            data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+            self._proc.write(data)
+            self._proc.waitForBytesWritten(800)
+            return True
+        except Exception:
+            return False
+
+    def _read_stdout(self) -> None:
+        if self._proc is None:
+            return
+        text = bytes(self._proc.readAllStandardOutput()).decode("utf-8", errors="replace")
+        self._stdout_buf += text
+        while "\n" in self._stdout_buf:
+            line, self._stdout_buf = self._stdout_buf.split("\n", 1)
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                self._handle_event(json.loads(line))
+            except Exception:
+                continue
+
+    def _read_stderr(self) -> None:
+        if self._proc is None:
+            return
+        text = bytes(self._proc.readAllStandardError()).decode("utf-8", errors="replace").strip()
+        if text:
+            # 只记录宿主运行诊断，绝不记录网页密码/Cookie
+            print("[WebViewBrowser]", text[-800:])
+
+    def _handle_event(self, data: Dict[str, Any]) -> None:
+        event = str(data.get("event") or "")
+        if event == "ready":
+            self._ready = True
+            self._failed = False
+            self._poll.stop()
+            self.status_dot.setStyleSheet(f"color:{COLORS['success']}; font-size:10px;")
+            version = str(data.get("version") or "").split(" ")[0]
+            profile = str(data.get("profile") or "Default")
+            self.status_label.setText(f"WebView2 已就绪 · {version} · 配置文件 {profile}")
+            if self._pending_url:
+                url, self._pending_url = self._pending_url, ""
+                self._send({"cmd": "navigate", "url": url})
+            return
+        if event == "state":
+            self._page_url = str(data.get("url") or "")
+            self._page_title = str(data.get("title") or "")
+            if self._page_url:
+                host = urllib.parse.urlsplit(self._page_url).netloc
+                title = self._page_title.strip() or host
+                self.status_label.setText(f"已加载 · {title[:58]} · {host}")
+            return
+        if event == "images":
+            count = int(data.get("count") or 0)
+            self._page_url = str(data.get("url") or self._page_url)
+            self._page_title = str(data.get("title") or self._page_title)
+            self.btn_extract.setEnabled(True)
+            self.btn_extract_dl.setEnabled(True)
+            self.status_label.setText(f"已提取 {count} 张图片 · 右侧面板可勾选后发送")
+            if count == 0:
+                toast(self, "当前网页未发现可采集图片，可滚动加载后重试", "warn")
+            return
+        if event == "selection":
+            urls = [str(u) for u in (data.get("urls") or []) if str(u).lower().startswith(("http://", "https://"))]
+            action = str(data.get("action") or "download_selected")
+            if not urls:
+                return
+            page_url = str(data.get("page_url") or self._page_url)
+            title = str(data.get("page_title") or self._page_title)
+            auto = action in ("download_all", "download_one", "library")
+            self._ingest(urls, auto=auto, page_url=page_url, title=title)
+            return
+        if event == "profile":
+            profile = str(data.get("profile") or "Default")
+            self.status_label.setText(f"已切换浏览器配置文件：{profile}")
+            return
+        if event == "error":
+            msg = str(data.get("message") or "未知错误")
+            self.status_dot.setStyleSheet(f"color:{COLORS['danger']}; font-size:10px;")
+            self.status_label.setText(msg[:160])
+            self.btn_extract.setEnabled(True)
+            self.btn_extract_dl.setEnabled(True)
+            return
+
+    # ---------- 对外操作 ----------
+    def load_home(self) -> None:
+        self.open_url(BING_HOME)
+
+    def navigate(self) -> None:
+        self.open_url(self._pending_url or BING_HOME)
+
+    def open_url(self, url: str) -> None:
+        url = (url or "").strip()
+        if not url:
+            return
+        if not url.startswith(("http://", "https://", "file://", "about:")):
+            url = bing_target(url)
+        self._pending_url = url
+        if self._ready:
+            self._pending_url = ""
+            self._send({"cmd": "navigate", "url": url})
+            self.status_label.setText(f"正在打开 {url} …")
+        elif not self._started:
+            self._start_host()
+
+    def go_back(self) -> None:
+        self._send({"cmd": "back"})
+
+    def go_forward(self) -> None:
+        self._send({"cmd": "forward"})
+
+    def reload_page(self) -> None:
+        self._send({"cmd": "reload"})
+
+    def extract(self, auto: bool = False) -> None:
+        if not self._ready:
+            toast(self, "WebView2 正在启动，请稍候再提取", "warn")
+            return
+        self._pending_auto = bool(auto)
+        self.btn_extract.setEnabled(False)
+        self.btn_extract_dl.setEnabled(False)
+        self.status_label.setText("正在通过 WebView2 分析当前网页图片…")
+        self._send({"cmd": "extract", "auto": bool(auto)})
+        QTimer.singleShot(12000, self._restore_extract_buttons)
+
+    def _restore_extract_buttons(self) -> None:
         self.btn_extract.setEnabled(True)
         self.btn_extract_dl.setEnabled(True)
-        raw: Any = result
-        if isinstance(result, str):
-            try:
-                raw = json.loads(result) if result.strip() else []
-            except Exception:
-                raw = [result] if result.startswith("http") else []
-        urls: List[str] = []
-        if isinstance(raw, list):
-            for u in raw:
-                if isinstance(u, str) and u.lower().startswith(("http://", "https://")):
-                    urls.append(u)
+
+    # ---------- 图片入库 ----------
+    def _ingest(self, urls: List[str], auto: bool, page_url: str, title: str) -> None:
+        if not urls:
+            return
         # 去重并保留顺序
         seen = set()
-        uniq = []
+        uniq: List[str] = []
         for u in urls:
             if u not in seen:
                 seen.add(u)
                 uniq.append(u)
-        if not uniq:
-            self.status_label.setText("当前页面没有找到可提取的图片")
-            toast(self, "当前页面未发现图片，可滚动页面加载更多后重试", "warn")
-            return
-
-        page_url = self.view.url().toString() if self.view else ""
-        title = ((self.view.title() if self.view else "") or urllib.parse.urlsplit(page_url).netloc)[:40]
-        title = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", title).strip() or "网页"
+        page_url = page_url or self._page_url
+        title = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", title or urllib.parse.urlsplit(page_url).netloc).strip() or "网页"
         settings = self.config.as_dict()
         settings["depth"] = 0
-        name = f"浏览器 · {title} · {time.strftime('%H-%M')}"
+        name = f"浏览器 · {title[:40]} · {time.strftime('%H-%M')}"
         folder = Path(self.config.download_dir) / name
 
-        # 同一页面重复提取时复用任务，避免产生大量重复任务
         reuse = self._last_task_id if (self._last_page == page_url and self._last_task_id) else None
         task = db.get_task(reuse) if reuse else None
         if task:
-            task_id = reuse
+            task_id = int(reuse)
             name = task["name"]
         else:
             try:
@@ -390,8 +425,32 @@ class BrowserPage(Page):
         ]
         added = db.add_images(task_id, rows)
         db.refresh_task_counts(task_id)
-        total = (db.get_task(task_id) or {}).get("total", 0)
-        self.status_label.setText(f"已提取 {total} 张图片（新增 {added}）· 任务「{name}」")
-        self.extract_done.emit(task_id, total, self._pending_auto)
-        if not self._pending_auto:
-            toast(self, f"已提取 {total} 张图片，可在图片浏览中勾选下载", "success")
+        total = int((db.get_task(task_id) or {}).get("total", 0))
+        self.status_label.setText(f"已发送 {len(uniq)} 张图片（新增 {added}）· 任务「{name}」")
+        self.extract_done.emit(task_id, total, auto)
+
+    # ---------- 关闭 ----------
+    def shutdown(self) -> None:
+        self._poll.stop()
+        if self._proc is None:
+            return
+        if self._proc.state() != QProcess.NotRunning:
+            try:
+                self._send({"cmd": "shutdown"})
+            except Exception:
+                pass
+            if not self._proc.waitForFinished(2500):
+                pid = int(self._proc.processId() or 0)
+                if pid:
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/PID", str(pid), "/T", "/F"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            timeout=5,
+                        )
+                    except Exception:
+                        pass
+                self._proc.kill()
+                self._proc.waitForFinished(1200)

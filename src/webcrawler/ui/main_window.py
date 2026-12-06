@@ -1,4 +1,4 @@
-"""主窗口：左侧 12 项 V3 专业导航 + 独立 Bing 浏览器入口 + 顶部状态栏 + 辅助页面。"""
+"""主窗口：左侧 12 项 V3 专业导航 + 独立 Edge 浏览器入口 + 顶部状态栏 + 辅助页面。"""
 from __future__ import annotations
 
 from typing import List, Optional
@@ -169,7 +169,7 @@ class MainWindow(QMainWindow):
         side_lay.addSpacing(6)
         self.browser_nav = QToolButton()
         self.browser_nav.setObjectName("NavBtn")
-        self.browser_nav.setText("  Bing 浏览器")
+        self.browser_nav.setText("  内置 Edge 浏览器")
         self.browser_nav.setCheckable(True)
         self.browser_nav.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.browser_nav.setIcon(icons.dual_icon("browser", COLORS["text_sub"], COLORS["accent"], 19))

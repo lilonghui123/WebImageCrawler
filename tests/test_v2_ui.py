@@ -71,10 +71,10 @@ def main() -> int:
 
     check("导航 12 项", len(NAV_ITEMS) == 12)
     check("页面 17 个", len(win.pages) == 17, str(len(win.pages)))
-    check("Bing 浏览器位于左侧栏", win.browser_nav.isCheckable() and win.browser_nav.text().strip() == "Bing 浏览器")
+    check("Edge 浏览器位于左侧栏", win.browser_nav.isCheckable() and win.browser_nav.text().strip() == "内置 Edge 浏览器")
     win.switch_page(PAGE_BROWSER)
     app.processEvents()
-    check("Bing 浏览器可切换且左侧高亮", win.stack.currentIndex() == PAGE_BROWSER and win.browser_nav.isChecked())
+    check("Edge 浏览器可切换且左侧高亮", win.stack.currentIndex() == PAGE_BROWSER and win.browser_nav.isChecked())
     win.switch_page(0)
     app.processEvents()
     win.automation.stop()  # 测试中手动触发，避免定时干扰

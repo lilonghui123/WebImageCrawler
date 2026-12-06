@@ -9,6 +9,10 @@ venv/
 build/
 dist/
 *.spec.bak
+**/bin/
+**/obj/
+webview_browser/publish/
+edge_shell/publish/
 
 # 交付目录中的可执行文件与压缩包（通过 GitHub Release 分发）
 versions/*/exe/

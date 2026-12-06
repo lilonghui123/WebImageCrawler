@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：Web 图片爬虫管理器 V3.0（QtWebEngine + Playwright + OpenCV）。"""
+"""PyInstaller 打包配置：Web 图片爬虫管理器 V3.1（Edge WebView2 + Playwright + OpenCV）。"""
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
@@ -25,6 +25,7 @@ hiddenimports = [
     "playwright",
     "playwright.sync_api",
     "playwright._impl._driver",
+    "websocket",
 ]
 
 pw_datas, pw_binaries, pw_hidden = collect_all("playwright")
@@ -40,6 +41,11 @@ if _browsers.is_dir():
 _plugins = BASE / "plugins"
 if _plugins.is_dir():
     datas.append((str(_plugins), "plugins"))
+
+# Edge WebView2 浏览器宿主（.NET 8 单文件，自包含运行时）
+_webview_host = BASE / "webview_browser" / "publish"
+if _webview_host.is_dir():
+    datas.append((str(_webview_host), "webview"))
 
 a = Analysis(
     [str(SRC / "main.py")],

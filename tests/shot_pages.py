@@ -5,7 +5,6 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-
 os.environ.setdefault("QT_QPA_PLATFORM", "windows")
 # 使用临时配置目录，避免演示数据写入用户真实数据库
 os.environ["APPDATA"] = tempfile.mkdtemp(prefix="wic_shots_")
@@ -22,6 +21,47 @@ from webcrawler.ui.main_window import MainWindow  # noqa: E402
 THEME = os.environ.get("WIC_THEME", "dark").lower()
 OUT = BASE / "screenshots"
 OUT.mkdir(exist_ok=True)
+
+
+def print_window(widget, path: Path) -> None:
+    """用 Win32 PrintWindow 截图，能捕获嵌入的原生 Edge 子窗口。"""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    hwnd = int(widget.winId())
+    rect = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    width, height = rect.right - rect.left, rect.bottom - rect.top
+    hdc = user32.GetWindowDC(hwnd)
+    mem = gdi32.CreateCompatibleDC(hdc)
+    bmp = gdi32.CreateCompatibleBitmap(hdc, width, height)
+    gdi32.SelectObject(mem, bmp)
+    user32.PrintWindow(hwnd, mem, 2)
+
+    class BIH(ctypes.Structure):
+        _fields_ = [
+            ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+            ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+            ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+            ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+            ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+            ("biClrImportant", wintypes.DWORD),
+        ]
+
+    info = BIH()
+    info.biSize = ctypes.sizeof(BIH)
+    info.biWidth, info.biHeight = width, -height
+    info.biPlanes, info.biBitCount = 1, 32
+    buf = ctypes.create_string_buffer(width * height * 4)
+    gdi32.GetDIBits(mem, bmp, 0, height, buf, ctypes.byref(info), 0)
+    from PIL import Image
+
+    Image.frombuffer("RGBA", (width, height), buf, "raw", "BGRA", 0, 1).convert("RGB").save(str(path))
+    gdi32.DeleteObject(bmp)
+    gdi32.DeleteDC(mem)
+    user32.ReleaseDC(hwnd, hdc)
 
 
 def main() -> None:
@@ -129,22 +169,25 @@ def main() -> None:
         win.switch_page(i)
         app.processEvents()
         if i == 12:
-            loaded = []
-            win.browser.view.loadFinished.connect(lambda ok: loaded.append(bool(ok)))
-            win.browser.view.setUrl(QUrl("http://127.0.0.1:8765/index.html"))
+            shot_url = os.environ.get("WIC_BROWSER_URL") or "http://127.0.0.1:8765/index.html"
+            win.browser.open_url(shot_url)
             import time
 
-            end = time.time() + 15
-            while time.time() < end and not loaded:
+            end = time.time() + 35
+            shot_host = shot_url.split("/")[2]
+            while time.time() < end and not (
+                getattr(win.browser, "_ready", False)
+                and shot_host in (win.browser._page_url or "")
+            ):
                 app.processEvents()
                 time.sleep(0.05)
-            # 等待 Chromium 合成层完成首帧绘制
-            for _ in range(30):
+            for _ in range(35):
                 app.processEvents()
                 time.sleep(0.1)
-            for _ in range(20):
+            time.sleep(3.0)
+            for _ in range(10):
                 app.processEvents()
-                time.sleep(0.03)
+                time.sleep(0.05)
         else:
             # 给页面的定时刷新留出时间，避免表格/统计为空
             import time
@@ -155,11 +198,15 @@ def main() -> None:
                 time.sleep(0.05)
         for _ in range(3):
             app.processEvents()
-        pix = win.grab()
         prefix = "" if THEME == "dark" else f"{THEME}_"
         path = OUT / f"{prefix}page_{i}.png"
-        pix.save(str(path))
-        print("saved", path, pix.size().width(), pix.size().height())
+        if i == 12 and getattr(win.browser, "_use_webview", False):
+            print_window(win, path)
+            print("saved", path)
+        else:
+            pix = win.grab()
+            pix.save(str(path))
+            print("saved", path, pix.size().width(), pix.size().height())
         if i == 5:
             # 额外保存瀑布流视图，展示资源库的第二种浏览方式
             win.library.toggle_view("waterfall")
@@ -173,6 +220,7 @@ def main() -> None:
             win.library.toggle_view("grid")
 
     srv.shutdown()
+    win.browser.shutdown()
     app.quit()
 
 

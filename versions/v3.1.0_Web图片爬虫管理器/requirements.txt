@@ -1,0 +1,17 @@
+PySide6==6.12.1
+requests==2.34.2
+beautifulsoup4==4.15.0
+lxml>=5.0
+Pillow==13.0.0
+
+# 动态渲染与代理
+playwright==1.65.3
+PySocks==1.7.1
+websocket-client==1.9.2
+
+# 图像识别与质量检测
+opencv-python==5.1.0.95
+numpy>=2.0
+
+# 打包
+pyinstaller==6.22.3

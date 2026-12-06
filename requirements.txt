@@ -7,6 +7,7 @@ Pillow==13.0.0
 # 动态渲染与代理
 playwright==1.65.3
 PySocks==1.7.1
+websocket-client==1.9.2
 
 # 图像识别与质量检测
 opencv-python==5.1.0.95

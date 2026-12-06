@@ -151,9 +151,25 @@ def main() -> int:
             if url and page in (12,):
                 window.browser.open_url(url)
                 delay = 6000
+            elif page == 12 and getattr(window.browser, "_use_webview", False):
+                delay = 8000
 
-            def _save_first() -> None:
-                window.grab().save(shot)
+            def _save_first(retry: int = 0) -> None:
+                if (
+                    page == 12
+                    and getattr(window.browser, "_use_webview", False)
+                    and not window.browser._ready
+                    and retry < 20
+                ):
+                    QTimer.singleShot(1000, lambda: _save_first(retry + 1))
+                    return
+                saved = False
+                if page == 12 and getattr(window.browser, "_use_webview", False):
+                    from webcrawler.ui.winshot import capture_window
+
+                    saved = capture_window(window, shot)
+                if not saved:
+                    window.grab().save(shot)
                 logging.info("自检截图已保存：%s", shot)
                 if not shot2:
                     app.quit()
@@ -163,17 +179,26 @@ def main() -> int:
                 window.theme_change_requested.emit()
 
                 def _save_second() -> None:
-                    window.grab().save(shot)
+                    saved2 = False
+                    if page == 12 and getattr(window.browser, "_use_webview", False):
+                        from webcrawler.ui.winshot import capture_window
+
+                        saved2 = capture_window(window, shot)
+                    if not saved2:
+                        window.grab().save(shot)
                     logging.info("主题切换后截图已保存：%s（%s）", shot, theme.current_name())
                     app.quit()
 
-                QTimer.singleShot(900, _save_second)
+                QTimer.singleShot(1500, _save_second)
 
             QTimer.singleShot(delay, _save_first)
 
         QTimer.singleShot(1500, _capture)
 
-    return app.exec()
+    code = app.exec()
+    # Edge 子进程/原生窗口可能让 Python 解释器在 Qt 事件循环结束后继续挂起；
+    # 关闭流程已由 aboutToQuit -> BrowserPage.shutdown 完成，这里直接结束进程。
+    os._exit(code)
 
 
 if __name__ == "__main__":

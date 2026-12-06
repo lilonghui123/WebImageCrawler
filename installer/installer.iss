@@ -1,6 +1,6 @@
-; Web 图片爬虫管理器 V3.0.1 安装脚本（Inno Setup 6）
+; Web 图片爬虫管理器 V3.1.0 安装脚本（Inno Setup 6）
 #define MyAppName "Web 图片爬虫管理器"
-#define MyAppVersion "3.0.1"
+#define MyAppVersion "3.1.0"
 #define MyAppPublisher "WebImageCrawler"
 #define MyAppExeName "WebImageCrawler.exe"
 
@@ -13,8 +13,8 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={code:GetDefaultDir}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-OutputDir=..\versions\v3.0.1_Web图片爬虫管理器
-OutputBaseFilename=WebImageCrawler_Setup_v3.0.1
+OutputDir=..\versions\v3.1.0_Web图片爬虫管理器
+OutputBaseFilename=WebImageCrawler_Setup_v3.1.0
 SetupIconFile=..\assets\app.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/ultra64

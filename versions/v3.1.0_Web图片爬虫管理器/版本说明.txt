@@ -1,0 +1,70 @@
+Web 图片爬虫管理器 V3.1.0 Ultimate — 版本说明
+================================================
+
+English Summary
+---------------
+V3.1.0 adds a complete in-app browser center built on the official Microsoft Edge WebView2 (Chromium) SDK, not QtWebEngine. It provides real multi-tab browsing, address bar and Bing search, favorites, history, downloadable files, multiple browser profiles, private sessions, an image capture side panel, a six-item page context menu and a download center with pause/resume/cancel/speed. The browser and crawler communicate through a local JSON IPC bridge; passwords and cookies are never exported or logged. All V3.0 features and data remain, with an installer, portable build and official WebView2 bootstrapper included.
+
+一、本次新增
+------------
+1. 内置 Edge 浏览器中心
+   - 左侧导航「内置 Edge 浏览器」，基于 .NET 8 + 官方 Microsoft.Web.WebView2 SDK。
+   - 支持 HTML5、CSS3、JavaScript、HTTPS、Cookie、Session、缓存、LocalStorage、动态网页、文件下载与网页弹窗。
+   - 不使用 IE 内核，不使用 QtWebEngine 冒充 Edge。
+
+2. 完整浏览器操作
+   - 后退、前进、刷新、主页、地址栏、访问、Bing 搜索、收藏、下载、收藏夹、设置、配置、全屏。
+   - 多标签：新建、关闭、切换、拖动排序、右键菜单、关闭其他、恢复最近关闭。
+   - 标签状态、地址、标题与前进/后退状态实时同步到 Qt 状态栏。
+
+3. 浏览器配置文件
+   - 独立用户数据目录，保存 Cookie、登录态、历史、收藏、缓存、网站权限、下载记录与窗口会话。
+   - 支持默认配置、多配置、新建、切换、删除、清理浏览数据与隐私会话。
+   - 不记录、不导出用户密码或认证令牌。
+
+4. 图片采集与爬虫集成
+   - 一键采集当前网页图片，自动读取当前 URL。
+   - 识别 img、srcset、data-src 等懒加载属性、动态插入图片、source、og:image 与 CSS 背景图。
+   - 优先还原原图地址，右侧面板显示数量、缩略图、尺寸与复选框。
+   - 勾选后发送到图片下载管理器；支持下载全部、单张下载、打开图片资源库。
+   - 网页右键菜单：采集当前网页图片、下载当前图片、下载页面全部图片、查看图片地址、查看图片信息、发送到图片资源库。
+
+5. 浏览器下载中心
+   - 文件名、大小、实时速度、进度、暂停、继续、取消、打开文件位置、打开下载目录、清除已完成。
+   - 默认目录：%USERPROFILE%\Downloads\WebImageCrawler。
+   - 下载记录持久化，软件重启后仍可查看。
+
+6. 运行与部署
+   - Evergreen WebView2 Runtime：自动检测，缺失时调用随包官方安装器（MicrosoftEdgeWebview2Setup.exe），也可打开微软官方页面。
+   - Fixed Version Runtime：通过 config.json 的 webview2_fixed_runtime 指定官方固定版本目录，支持离线部署。
+   - 安装版默认安装到 D:\Web图片爬虫管理器（无 D 盘时安装到用户目录）。
+   - 提供绿色便携版，不写注册表。
+
+7. 保留 V3.0 全部功能
+   - 首页仪表盘、智能采集、高清识别、AI 图片中心、图片搜索、图片资源库、下载管理器、自动化工作流、网站规则、网络监控、数据统计、系统设置等全部保留。
+   - 数据库自动迁移，旧任务、图片、规则、统计不丢失。
+   - 深色/浅色主题跟随系统；中英双语文档保留。
+
+二、升级说明
+------------
+- 直接覆盖安装即可，用户数据位于 %APPDATA%\WebImageCrawler，不随安装目录删除。
+- 浏览器数据位于 %APPDATA%\WebImageCrawler\webview2\profiles\<配置名>。
+- 首次使用浏览器需系统具备 WebView2 Runtime；Windows 11 通常自带。
+- 需要完整 Microsoft Edge 应用（扩展商店、Edge 账号同步等）时，请安装官方 Microsoft Edge；WebView2 是 Chromium 内核运行时，不是完整 Edge 应用。
+
+三、文件清单
+------------
+- WebImageCrawler_Setup_v3.1.0.exe        安装版
+- WebImageCrawler_Portable_v3.1.0.zip     绿色便携版
+- src\                                    完整源代码
+- screenshots\                            界面与测试截图
+- 版本说明.txt                            本文件
+
+四、测试
+--------
+详见 docs\V3.1.0_测试报告.md。核心结果：
+- V3 核心 31 项通过；V2 UI 20/20 通过；数据库/采集/图像分析通过。
+- WebView2 端到端：提取 10 张，真实落盘 7 个有效文件，关闭无残留进程。
+- 安装版实机启动正常，HTTPS 页面、标签栏、地址栏、图片面板均正常显示。
+
+构建日期：2026-12-06
